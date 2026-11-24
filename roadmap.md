@@ -10,3 +10,5 @@
 - [x] Make the FLUX homepage readable in initial HTML while preserving Freddo candidate access; initial HTML and desktop/mobile entry checked.
 - [x] Install a router-derived public sitemap and robots.txt; six public URLs verified, private exclusions tested and five tests pass.
 - [x] Publish verification tag and sitemap, verify https://fluxtalent.lovable.app/ in Search Console and submit the live sitemap; verification 200 and sitemap submission 204. Custom-domain properties and actual indexing remain outside this completed setup.
+- [ ] Diagnose Bridge's missing Mercado Pago renewal from provider records and published notification responses.
+- [ ] Apply the verified payment once and verify renewed access and the 1,000-CV allowance; fix the confirmed notification failure.
