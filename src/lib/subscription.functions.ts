@@ -65,14 +65,14 @@ export const getMySubscription = createServerFn({ method: "GET" })
 
     const { data: org, error } = await supabase
       .from("organizations")
-      .select("id, name, subscription_status, trial_ends_at, plan_price_ars, current_period_end, last_payment_at, mp_preapproval_id, paddle_subscription_id, paddle_customer_id, plan_currency, grace_until, is_unlimited, promo_plan_id, promo_started_at, promo_ends_at, promo_ack_at")
+      .select("id, name, subscription_status, trial_ends_at, plan_price_ars, current_period_end, last_payment_at, mp_preapproval_id, paddle_subscription_id, paddle_customer_id, plan_currency, grace_until, is_unlimited, promo_plan_id, promo_started_at, promo_ends_at, promo_ack_at, cv_limit_override")
       .eq("id", orgId)
       .maybeSingle();
     if (error || !org) {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
       const { data: adminOrg } = await supabaseAdmin
         .from("organizations")
-        .select("id, name, subscription_status, trial_ends_at, plan_price_ars, current_period_end, last_payment_at, mp_preapproval_id, paddle_subscription_id, paddle_customer_id, plan_currency, grace_until, is_unlimited, promo_plan_id, promo_started_at, promo_ends_at, promo_ack_at")
+        .select("id, name, subscription_status, trial_ends_at, plan_price_ars, current_period_end, last_payment_at, mp_preapproval_id, paddle_subscription_id, paddle_customer_id, plan_currency, grace_until, is_unlimited, promo_plan_id, promo_started_at, promo_ends_at, promo_ack_at, cv_limit_override")
         .eq("id", orgId)
         .maybeSingle();
       if (!adminOrg) return null;
@@ -102,8 +102,11 @@ export const createPreapproval = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const { supabase, userId, claims } = context;
-    const token = process.env.MERCADOPAGO_ACCESS_TOKEN;
-    if (!token) throw new Error("Mercado Pago no está configurado todavía. Pedile al admin que cargue MERCADOPAGO_ACCESS_TOKEN.");
+    const { isMercadoPagoConfigured, mercadopagoRequest, resolvePublicOrigin } =
+      await import("@/lib/mercadopago.server");
+    if (!isMercadoPagoConfigured()) {
+      throw new Error("Mercado Pago no está configurado todavía.");
+    }
 
     const orgId = await getOrCreateOrgId(supabase, userId);
     const { data: org } = await supabase
@@ -113,7 +116,7 @@ export const createPreapproval = createServerFn({ method: "POST" })
       .maybeSingle();
     if (!org) throw new Error("No pudimos cargar tu workspace. Probá recargar la página.");
 
-    const origin = process.env.PUBLIC_APP_URL || "https://fluxtalent.lovable.app";
+    const origin = resolvePublicOrigin();
     const email = ((claims as any)?.email ?? "").toString().trim();
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw new Error("Tu cuenta no tiene un email válido. Actualizá tu email en Configuración antes de suscribirte.");
@@ -127,7 +130,7 @@ export const createPreapproval = createServerFn({ method: "POST" })
       reason: `FLUX Talent - Plan mensual`,
       external_reference: org.id,
       payer_email: email,
-      back_url: `${origin}/app/subscription?ok=1`,
+      back_url: `${origin}/app/subscription?mp_return=1`,
       auto_recurring: {
         frequency: 1,
         frequency_type: "months",
@@ -137,30 +140,28 @@ export const createPreapproval = createServerFn({ method: "POST" })
       status: "pending",
     };
 
-    const res = await fetch("https://api.mercadopago.com/preapproval", {
+    const json: any = await mercadopagoRequest("preapproval", {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body,
     });
-    const json: any = await res.json();
-    if (!res.ok) throw new Error(json?.message ?? "Mercado Pago error");
 
-    await supabase.from("organizations").update({ mp_preapproval_id: json.id }).eq("id", org.id);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    await supabaseAdmin.from("organizations").update({ mp_preapproval_id: json.id } as any).eq("id", org.id);
     return { init_point: json.init_point as string, id: json.id as string };
   });
 
 /**
- * Inicia el checkout de un plan de Mercado Pago (no-code "Planes de suscripción").
- * MP cobra el monto recurrente; el webhook activa la org cuando paga.
+ * Inicia el checkout de un plan de Mercado Pago creando un preapproval por API
+ * con external_reference y guardando mp_preapproval_id en la org.
+ * MP cobra el monto recurrente; el webhook o la ruta de retorno activan la org.
  */
 export const startPlanCheckout = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) =>
     z.object({ planId: z.enum(["starter", "pro", "enterprise"]) }).parse(input))
   .handler(async ({ data, context }) => {
-    const { supabase, userId } = context;
+    const { supabase, userId, claims } = context;
     const baseUrl = MP_PLAN_LINKS[data.planId as PlanId];
-    if (!baseUrl) throw new Error("Plan sin link de Mercado Pago configurado.");
 
     const orgId = await getOrCreateOrgId(supabase, userId);
     const plan = PLANS.find(p => p.id === data.planId);
@@ -172,6 +173,8 @@ export const startPlanCheckout = createServerFn({ method: "POST" })
     // a `active`. Esto evita que el usuario use el sistema si abandona el checkout
     // sin pagar (sin esto, el status `trialing` heredado del alta le daba acceso).
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { isMercadoPagoConfigured, mercadopagoRequest, resolvePublicOrigin } =
+      await import("@/lib/mercadopago.server");
 
     // Una sola suscripción activa por org: cancelamos la anterior (cambio de
     // plan en ARS o migración desde USD) para evitar doble cobro.
@@ -184,6 +187,45 @@ export const startPlanCheckout = createServerFn({ method: "POST" })
       console.error("[startPlanCheckout] auto-cancel previo falló", e);
     }
 
+    const ref = `${orgId}:${data.planId}`;
+    const origin = resolvePublicOrigin();
+    const email = ((claims as any)?.email ?? "").toString().trim();
+    let preapprovalId: string | null = null;
+    let checkoutUrl: string | null = null;
+
+    if (isMercadoPagoConfigured() && email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      try {
+        const pa: any = await mercadopagoRequest("preapproval", {
+          method: "POST",
+          body: {
+            reason: `FLUX Talent - ${plan.name}`,
+            external_reference: ref,
+            payer_email: email,
+            back_url: `${origin}/app/subscription?mp_return=1`,
+            auto_recurring: {
+              frequency: 1,
+              frequency_type: "months",
+              transaction_amount: plan.priceArs,
+              currency_id: "ARS",
+            },
+            status: "pending",
+          },
+        });
+        if (pa?.id && pa?.init_point) {
+          preapprovalId = String(pa.id);
+          checkoutUrl = String(pa.init_point);
+        }
+      } catch (e) {
+        console.error("[startPlanCheckout] API preapproval falló, usando link fallback", e);
+      }
+    }
+
+    if (!checkoutUrl) {
+      if (!baseUrl) throw new Error("Plan sin link de Mercado Pago configurado.");
+      const sep = baseUrl.includes("?") ? "&" : "?";
+      checkoutUrl = `${baseUrl}${sep}external_reference=${encodeURIComponent(ref)}`;
+    }
+
     await supabaseAdmin
       .from("organizations")
       .update({
@@ -194,26 +236,21 @@ export const startPlanCheckout = createServerFn({ method: "POST" })
         subscription_status: "past_due",
         trial_ends_at: null as any,
         current_period_end: null as any,
+        ...(preapprovalId ? { mp_preapproval_id: preapprovalId } : {}),
       })
       .eq("id", orgId);
-
 
     await supabaseAdmin.from("activity_events").insert({
       org_id: orgId,
       user_id: userId,
       event_type: "checkout.started",
-      metadata: { plan_id: plan.id, plan_name: plan.name, amount: plan.priceArs },
+      metadata: { plan_id: plan.id, plan_name: plan.name, amount: plan.priceArs, preapproval_id: preapprovalId },
     });
     // Stamp setup as completed so the user isn't re-routed to /app/setup after the redirect.
     // Their access remains blocked until the MP webhook flips status to `active`.
     await supabaseAdmin.from("profiles").update({ setup_completed_at: new Date().toISOString() } as any).eq("id", userId);
 
-
-
-    // external_reference = "orgId:planId" — webhook lo usa para activar el plan correcto
-    const ref = `${orgId}:${data.planId}`;
-    const sep = baseUrl.includes("?") ? "&" : "?";
-    return { url: `${baseUrl}${sep}external_reference=${encodeURIComponent(ref)}` };
+    return { url: checkoutUrl };
   });
 
 /**
@@ -228,8 +265,9 @@ export const startUsdPlanCheckout = createServerFn({ method: "POST" })
     z.object({ planId: z.enum(["starter", "pro", "enterprise"]) }).parse(input))
   .handler(async ({ data, context }) => {
     const { supabase, userId, claims } = context;
-    const token = process.env.MERCADOPAGO_ACCESS_TOKEN;
-    if (!token) throw new Error("Mercado Pago no está configurado todavía.");
+    const { isMercadoPagoConfigured, mercadopagoRequest, resolvePublicOrigin } =
+      await import("@/lib/mercadopago.server");
+    if (!isMercadoPagoConfigured()) throw new Error("Mercado Pago no está configurado todavía.");
 
     const plan = PLANS.find(p => p.id === data.planId);
     if (!plan || !plan.priceUsd || plan.priceUsd <= 0) throw new Error("Plan sin precio en dólares.");
@@ -252,14 +290,14 @@ export const startUsdPlanCheckout = createServerFn({ method: "POST" })
       console.error("[startUsdPlanCheckout] auto-cancel previo falló", e);
     }
 
-    const origin = process.env.PUBLIC_APP_URL || "https://fluxtalent.lovable.app";
+    const origin = resolvePublicOrigin();
     const ref = `${orgId}:${data.planId}`;
 
     async function createPreapproval(currency: "USD" | "ARS", amount: number, withEmail: boolean) {
       const body: Record<string, unknown> = {
         reason: `FLUX Talent - Plan ${plan!.name}`,
         external_reference: ref,
-        back_url: `${origin}/app/subscription?ok=1`,
+        back_url: `${origin}/app/subscription?mp_return=1`,
         auto_recurring: {
           frequency: 1,
           frequency_type: "months",
@@ -272,13 +310,12 @@ export const startUsdPlanCheckout = createServerFn({ method: "POST" })
       // (real vs. prueba) la API rechaza el preapproval; en ese caso lo omitimos
       // y el pagador se identifica en el propio checkout.
       if (withEmail) body.payer_email = email;
-      const res = await fetch("https://api.mercadopago.com/preapproval", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const json: any = await res.json().catch(() => ({}));
-      return { ok: res.ok, json };
+      try {
+        const json: any = await mercadopagoRequest("preapproval", { method: "POST", body });
+        return { ok: true, json };
+      } catch (e: any) {
+        return { ok: false, json: { message: e?.message ?? "Mercado Pago error" } };
+      }
     }
 
     const combos: Array<{ currency: "USD" | "ARS"; amount: number; withEmail: boolean }> = [
@@ -434,7 +471,7 @@ export const cancelSubscription = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const { supabase, userId } = context;
-    const token = process.env.MERCADOPAGO_ACCESS_TOKEN;
+    const { isMercadoPagoConfigured, mercadopagoRequest } = await import("@/lib/mercadopago.server");
     const orgId = await getOrCreateOrgId(supabase, userId);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: org } = await supabaseAdmin
@@ -448,31 +485,23 @@ export const cancelSubscription = createServerFn({ method: "POST" })
     // sin esto la suscripción seguía cobrándose todos los meses.
     let mpCanceled = false;
     let mpError: string | null = null;
-    if (token) {
+    if (isMercadoPagoConfigured()) {
       try {
         let preapprovalId = org?.mp_preapproval_id as string | null;
         if (!preapprovalId) {
-          const search = await fetch(
-            `https://api.mercadopago.com/preapproval/search?external_reference=${encodeURIComponent(orgId)}&limit=10`,
-            { headers: { Authorization: `Bearer ${token}` } },
-          );
-          const json: any = search.ok ? await search.json() : null;
+          const json: any = await mercadopagoRequest(
+            `preapproval/search?external_reference=${encodeURIComponent(orgId)}&limit=10`,
+          ).catch(() => null);
           const found = (json?.results ?? []).find((r: any) => r.status === "authorized" || r.status === "pending");
           preapprovalId = found?.id ?? null;
         }
         if (preapprovalId) {
-          const res = await fetch(`https://api.mercadopago.com/preapproval/${preapprovalId}`, {
+          await mercadopagoRequest(`preapproval/${preapprovalId}`, {
             method: "PUT",
-            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "cancelled" }),
+            body: { status: "cancelled" },
           });
-          if (res.ok) {
-            mpCanceled = true;
-            await supabaseAdmin.from("organizations").update({ mp_preapproval_id: null } as any).eq("id", orgId);
-          } else {
-            mpError = `${res.status}: ${await res.text().catch(() => "")}`;
-            console.error("[cancelSubscription] MP cancel rejected", mpError);
-          }
+          mpCanceled = true;
+          await supabaseAdmin.from("organizations").update({ mp_preapproval_id: null } as any).eq("id", orgId);
         }
       } catch (e: any) {
         mpError = e?.message ?? "unknown";
@@ -555,6 +584,21 @@ export const cancelSubscription = createServerFn({ method: "POST" })
         ? "Cancelamos tu plan en FLUX Talent, pero no pudimos confirmar la baja del débito automático en Mercado Pago. Escribinos a soporte@fluxtalent.com.ar para verificarlo."
         : null,
     };
+  });
+
+/** Verifica en Mercado Pago si hay pagos aprobados pendientes de impactar para la org actual. */
+export const syncMyMercadoPagoSubscription = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({ preapprovalId: z.string().trim().max(120).optional() }).optional().parse(input))
+  .handler(async ({ data, context }) => {
+    const { supabase, userId } = context;
+    const { isMercadoPagoConfigured } = await import("@/lib/mercadopago.server");
+    if (!isMercadoPagoConfigured()) return { appliedCount: 0, periodEnd: null };
+    const orgId = await getOrCreateOrgId(supabase, userId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { syncOrgMercadoPagoPayments } = await import("@/lib/billing-renew.server");
+    return syncOrgMercadoPagoPayments(supabaseAdmin, orgId, { preapprovalId: data?.preapprovalId ?? null });
   });
 
 /** Log a navigation/usage event from the client. */

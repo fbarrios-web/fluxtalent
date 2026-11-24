@@ -1,16 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { getMySubscription, createPreapproval, cancelSubscription, requestInvoiceC, startPlanCheckout, startUsdPlanCheckout } from "@/lib/subscription.functions";
+import { getMySubscription, createPreapproval, cancelSubscription, requestInvoiceC, startPlanCheckout, startUsdPlanCheckout, syncMyMercadoPagoSubscription } from "@/lib/subscription.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogDescription } from "@/components/ui/dialog";
-import { AlertTriangle, CheckCircle2, CreditCard, ExternalLink, FileText, Loader2, ShieldCheck, Sparkles, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CreditCard, ExternalLink, FileText, Loader2, RefreshCw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { planByPrice, formatLimit, formatArs, formatUsd, TRIAL_DAYS, mergePlanOverrides, MP_PLAN_LINKS } from "@/lib/plans";
 import { getPlanPricing } from "@/lib/pricing.functions";
 import { usePaddleCheckout } from "@/hooks/usePaddleCheckout";
@@ -37,6 +37,8 @@ function SubscriptionPage() {
   const cancel = useServerFn(cancelSubscription);
   const startCheckout = useServerFn(startPlanCheckout);
   const startUsd = useServerFn(startUsdPlanCheckout);
+  const syncMp = useServerFn(syncMyMercadoPagoSubscription);
+  const returnSyncedRef = useRef(false);
   const getPricing = useServerFn(getPlanPricing);
   const changePlan = useServerFn(changePaddlePlan);
   const getPortal = useServerFn(getPaddlePortalUrl);
@@ -83,6 +85,29 @@ function SubscriptionPage() {
     onSuccess: (r) => { window.open(r.url, "_blank", "noopener"); },
     onError: (e: any) => toast.error(e.message ?? t("No se pudo iniciar el checkout")),
   });
+  const syncMpMut = useMutation({
+    mutationFn: (preapprovalId?: string) => syncMp({ data: preapprovalId ? { preapprovalId } : {} }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["my-subscription"] });
+      qc.invalidateQueries({ queryKey: ["my-payments"] });
+      if (r.appliedCount > 0) {
+        toast.success(t("Pago confirmado. Tu plan ya está activo."));
+      } else {
+        toast.info(t("No encontramos nuevos pagos aprobados todavía."));
+      }
+    },
+    onError: (e: any) => toast.error(e?.message ?? t("No se pudo verificar el pago")),
+  });
+
+  useEffect(() => {
+    if (authLoading || !session || returnSyncedRef.current || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const preapprovalId = params.get("preapproval_id") ?? undefined;
+    if (params.get("mp_return") === "1" || params.get("ok") === "1" || preapprovalId) {
+      returnSyncedRef.current = true;
+      syncMpMut.mutate(preapprovalId);
+    }
+  }, [authLoading, session]);
 
 
   if (authLoading || isLoading) return <div className="grid h-96 place-items-center"><Loader2 className="h-5 w-5 animate-spin" /></div>;
@@ -107,6 +132,11 @@ function SubscriptionPage() {
 
   const activePlanBase = planByPrice(sub.plan_price_ars);
   const activePlan = plans.find(p => p.id === activePlanBase.id) ?? activePlanBase;
+  const effectiveCvLimit = Number((sub as any).cv_limit_override ?? 0) === -1
+    ? -1
+    : Number((sub as any).cv_limit_override ?? 0) > 0 && activePlan.maxCvsPerMonth !== -1
+      ? Number((sub as any).cv_limit_override)
+      : activePlan.maxCvsPerMonth;
   const isTrial = sub.subscription_status === "trialing";
   const isActive = sub.subscription_status === "active";
 
@@ -157,11 +187,17 @@ function SubscriptionPage() {
         <div className="mt-6 grid gap-3 md:grid-cols-4">
           <Info label={isTrial ? t("Días de prueba restantes") : isActive ? t("Próximo cobro en") : t("Estado")} value={isTrial || isActive ? t("{n} días", { n: sub.daysLeft }) : "—"} />
           <Info label={t("Vacantes incluidas")} value={formatLimit(activePlan.maxVacancies)} />
-          <Info label={t("CVs / mes incluidos")} value={formatLimit(activePlan.maxCvsPerMonth)} />
+          <Info label={t("CVs / mes incluidos")} value={formatLimit(effectiveCvLimit)} />
           <Info label={t("Último pago")} value={sub.last_payment_at ? new Date(sub.last_payment_at).toLocaleDateString("es-AR") : "—"} />
         </div>
 
         <div className="mt-6 flex flex-wrap gap-3">
+          {(!isActive || sub.effective_status === "subscription_expired") && (
+            <Button variant="outline" size="lg" onClick={() => syncMpMut.mutate(undefined)} disabled={syncMpMut.isPending}>
+              {syncMpMut.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+              {t("Ya pagué, verificar")}
+            </Button>
+          )}
           {!isActive && (
             (() => {
               const targetPlanId = MP_PLAN_LINKS[activePlan.id] ? activePlan.id : "pro";

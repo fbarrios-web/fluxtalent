@@ -8,7 +8,6 @@ type Sb = any;
 
 /** Cancela la preapproval de Mercado Pago de la org (si existe) y limpia el id. */
 export async function cancelMercadoPagoSubscription(supabaseAdmin: Sb, orgId: string): Promise<boolean> {
-  const token = process.env.MERCADOPAGO_ACCESS_TOKEN;
   const { data: org } = await supabaseAdmin
     .from("organizations")
     .select("mp_preapproval_id")
@@ -17,12 +16,12 @@ export async function cancelMercadoPagoSubscription(supabaseAdmin: Sb, orgId: st
   const preapprovalId = org?.mp_preapproval_id;
   if (!preapprovalId) return false;
 
-  if (token) {
+  const { isMercadoPagoConfigured, mercadopagoRequest } = await import("@/lib/mercadopago.server");
+  if (isMercadoPagoConfigured()) {
     try {
-      await fetch(`https://api.mercadopago.com/preapproval/${preapprovalId}`, {
+      await mercadopagoRequest(`preapproval/${preapprovalId}`, {
         method: "PUT",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "cancelled" }),
+        body: { status: "cancelled" },
       });
     } catch (e) {
       console.error("[cancelMercadoPagoSubscription] failed", e);

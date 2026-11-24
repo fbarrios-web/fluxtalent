@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { applyApprovedPayment } from "./billing-renew.server";
+import { applyApprovedPayment, syncOrgMercadoPagoPayments } from "./billing-renew.server";
+import { isAlphanumericId, isNumericId, resolvePublicOrigin } from "./mercadopago.server";
 import { getCurrentCycle, getOrgPlan, getCvsThisCycle, getNewVacanciesThisCycle } from "./plan-limits";
 import { canWriteOrg } from "./entitlement";
 
@@ -55,5 +56,47 @@ describe("paid renewal quotas", () => {
     await assert.rejects(applyApprovedPayment({ rpc: async () => ({ error: new Error("write failed") }) }, {
       orgId: "bridge", providerPaymentId: "renewal-123", amountArs: 48000,
     }), /write failed/);
+  });
+  it("Mercado Pago ID validators and public origin allowlist reject unsafe values", () => {
+    assert.equal(isNumericId("190938823906"), true);
+    assert.equal(isNumericId("190938823906/../other"), false);
+    assert.equal(isAlphanumericId("33b02a9929b447d0af332bf92180d3bb"), true);
+    assert.equal(isAlphanumericId("bad/id"), false);
+    assert.equal(resolvePublicOrigin("https://fluxtalent.com.ar"), "https://fluxtalent.com.ar");
+    assert.equal(resolvePublicOrigin("http://localhost:8080"), "https://fluxtalent.com.ar");
+    assert.equal(resolvePublicOrigin("https://id-preview--abc.lovable.app"), "https://fluxtalent.com.ar");
+  });
+  it("syncOrgMercadoPagoPayments applies approved recurring payments for linked preapproval", async () => {
+    const applied: Array<Record<string, unknown>> = [];
+    const sb = {
+      from: () => ({
+        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: "bridge-id", mp_preapproval_id: "33b02a9929b447d0af332bf92180d3bb", current_period_end: "2026-11-21T13:13:51Z" } }) }) }),
+      }),
+      rpc: async (_name: string, input: Record<string, unknown>) => {
+        applied.push(input);
+        return { data: { periodEnd: "2026-12-21T18:29:29Z", previousStatus: "active", duplicate: false }, error: null };
+      },
+    };
+    const mpRequest = async (path: string) => {
+      if (path.startsWith("preapproval/search")) return { results: [] };
+      if (path === "preapproval/33b02a9929b447d0af332bf92180d3bb") {
+        return { id: "33b02a9929b447d0af332bf92180d3bb", next_payment_date: "2026-12-21T14:29:29-04:00", auto_recurring: { transaction_amount: 48000 } };
+      }
+      if (path.startsWith("authorized_payments/search")) {
+        return {
+          results: [
+            { id: 7034194954, status: "processed", transaction_amount: 48000, date_created: "2026-11-21T15:18:05-04:00", payment: { id: 190938823906, status: "approved", status_detail: "accredited" } },
+            { id: 7034194955, status: "rejected", transaction_amount: 48000, payment: { id: 190938823907, status: "rejected" } },
+          ],
+        };
+      }
+      return { results: [] };
+    };
+    const result = await syncOrgMercadoPagoPayments(sb, "bridge-id", { mpRequest });
+    assert.equal(result.appliedCount, 1);
+    assert.equal(result.periodEnd, "2026-12-21T18:29:29Z");
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0]?._payment_id, "190938823906");
+    assert.equal(applied[0]?._preapproval_id, "33b02a9929b447d0af332bf92180d3bb");
   });
 });

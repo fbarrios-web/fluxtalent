@@ -114,3 +114,108 @@ export async function applyFailedPayment(
     metadata: { provider: "mercadopago", payment_id: args.paymentId, status: args.status, grace_until: graceUntil },
   });
 }
+
+/**
+ * Sincroniza los pagos aprobados en Mercado Pago para una organización (ruta de
+ * retorno, botón "Verificar pago" o reconciliación tras webhook de suscripción).
+ */
+export async function syncOrgMercadoPagoPayments(
+  supabaseAdmin: Sb,
+  orgId: string,
+  opts: {
+    preapprovalId?: string | null;
+    mpRequest?: <T = any>(path: string) => Promise<T>;
+  } = {},
+): Promise<{ appliedCount: number; periodEnd: string | null }> {
+  const { isAlphanumericId, mercadopagoRequest } = await import("@/lib/mercadopago.server");
+  const mpFetch = opts.mpRequest ?? ((path: string) => mercadopagoRequest(path));
+  const { PLANS, planByPrice } = await import("@/lib/plans");
+
+  const { data: org } = await supabaseAdmin
+    .from("organizations")
+    .select("id, mp_preapproval_id, current_period_end")
+    .eq("id", orgId)
+    .maybeSingle();
+  if (!org?.id) return { appliedCount: 0, periodEnd: null };
+
+  const preapprovalIds = new Set<string>();
+  if (isAlphanumericId(org.mp_preapproval_id)) preapprovalIds.add(org.mp_preapproval_id);
+  if (isAlphanumericId(opts.preapprovalId)) preapprovalIds.add(opts.preapprovalId!);
+
+  try {
+    const search = await mpFetch(`preapproval/search?external_reference=${encodeURIComponent(orgId)}&limit=10`);
+    for (const item of search?.results ?? []) {
+      if (isAlphanumericId(item?.id)) preapprovalIds.add(String(item.id));
+    }
+  } catch (e) {
+    console.error("[syncOrgMercadoPagoPayments] preapproval search failed", e);
+  }
+
+  let appliedCount = 0;
+  let latestPeriodEnd: string | null = org.current_period_end ?? null;
+
+  for (const preId of preapprovalIds) {
+    try {
+      const pa = await mpFetch(`preapproval/${preId}`);
+      if (pa?.external_reference && !String(pa.external_reference).startsWith(orgId) && org.mp_preapproval_id !== preId) {
+        continue;
+      }
+      const apRes = await mpFetch(`authorized_payments/search?preapproval_id=${encodeURIComponent(preId)}`);
+      const items = [...(apRes?.results ?? [])].reverse();
+      for (const ap of items) {
+        const status = ap?.status ?? ap?.payment?.status;
+        const approved = status === "approved" || ap?.payment?.status === "approved" || ap?.payment?.status_detail === "accredited";
+        if (!approved) continue;
+        const amount = Number(ap?.transaction_amount ?? pa?.auto_recurring?.transaction_amount ?? 0);
+        if (amount <= 0) continue;
+        const refParts = String(pa?.external_reference ?? "").split(":");
+        const plan = (refParts[1] ? PLANS.find((p) => p.id === refParts[1]) : undefined) ?? planByPrice(amount);
+        const res = await applyApprovedPayment(supabaseAdmin, {
+          orgId,
+          providerPaymentId: String(ap?.payment?.id ?? ap?.id),
+          amountArs: amount,
+          paidAt: ap?.date_created ?? null,
+          plan,
+          preapprovalId: preId,
+          nextPaymentDate: pa?.next_payment_date ?? null,
+          raw: { ...ap, resolved_plan: plan.id },
+          kind: "renewal",
+        });
+        latestPeriodEnd = res.periodEnd;
+        if (!res.duplicate) appliedCount += 1;
+      }
+    } catch (e) {
+      console.error("[syncOrgMercadoPagoPayments] preapproval sync failed", preId, e);
+    }
+  }
+
+  try {
+    const payRes = await mpFetch(
+      `v1/payments/search?external_reference=${encodeURIComponent(orgId)}&sort=date_created&criteria=desc&limit=10`,
+    );
+    for (const p of payRes?.results ?? []) {
+      if (p?.status !== "approved") continue;
+      const amount = Number(p?.transaction_amount ?? 0);
+      if (amount <= 0) continue;
+      const preId = p?.metadata?.preapproval_id ?? p?.point_of_interaction?.transaction_data?.subscription_id ?? null;
+      const refParts = String(p?.external_reference ?? "").split(":");
+      const plan = (refParts[1] ? PLANS.find((x) => x.id === refParts[1]) : undefined) ?? planByPrice(amount);
+      const res = await applyApprovedPayment(supabaseAdmin, {
+        orgId,
+        providerPaymentId: String(p.id),
+        amountArs: amount,
+        paidAt: p.date_approved ?? p.date_created ?? null,
+        plan,
+        preapprovalId: preId,
+        raw: { ...p, resolved_plan: plan.id },
+        kind: preId ? "renewal" : "checkout",
+      });
+      latestPeriodEnd = res.periodEnd;
+      if (!res.duplicate) appliedCount += 1;
+    }
+  } catch (e) {
+    console.error("[syncOrgMercadoPagoPayments] payments search failed", e);
+  }
+
+  return { appliedCount, periodEnd: latestPeriodEnd };
+}
