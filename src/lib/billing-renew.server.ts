@@ -124,7 +124,7 @@ export async function syncOrgMercadoPagoPayments(
   orgId: string,
   opts: {
     preapprovalId?: string | null;
-    mpRequest?: <T = any>(path: string) => Promise<T>;
+    mpRequest?: (path: string) => Promise<any>;
   } = {},
 ): Promise<{ appliedCount: number; periodEnd: string | null }> {
   const { isAlphanumericId, mercadopagoRequest } = await import("@/lib/mercadopago.server");
