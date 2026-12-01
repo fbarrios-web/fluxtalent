@@ -18,11 +18,11 @@ import { createFileRoute } from "@tanstack/react-router";
  * Auth: private `x-cron-secret` header checked against private.internal_secrets.
  */
 
-const BATCH_SIZE = 25;
-const CONCURRENCY = 8;
+const BATCH_SIZE = 10;
+const CONCURRENCY = 4;
 const STALE_SECONDS = 180; // a row stuck in 'running' longer than this is re-claimed
 const MAX_ATTEMPTS = 5;
-const MAX_LIMIT = 50;
+const MAX_LIMIT = 15;
 
 export const Route = createFileRoute("/api/public/hooks/process-cv-queue")({
   staticData: { sitemap: false },
@@ -40,8 +40,8 @@ export const Route = createFileRoute("/api/public/hooks/process-cv-queue")({
         let limit = BATCH_SIZE;
         try {
           const body = (await request.json().catch(() => ({}))) as { limit?: number };
-          if (typeof body.limit === "number" && body.limit > 0 && body.limit <= MAX_LIMIT) {
-            limit = body.limit;
+          if (typeof body.limit === "number" && body.limit > 0) {
+            limit = Math.min(body.limit, MAX_LIMIT);
           }
         } catch { /* empty body is fine */ }
 

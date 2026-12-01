@@ -3,6 +3,16 @@
 import JSZip from "jszip";
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const MAX_AI_CV_BYTES = 10 * 1024 * 1024; // 10 MB cap to prevent Worker OOM on base64 encoding
+
+function uint8ToBase64(buf: Uint8Array): string {
+  const CHUNK = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < buf.length; i += CHUNK) {
+    parts.push(String.fromCharCode(...buf.subarray(i, i + CHUNK)));
+  }
+  return btoa(parts.join(""));
+}
 
 function isDocx(mime: string, path: string) {
   return mime === DOCX || /\.docx$/i.test(path);
@@ -54,10 +64,13 @@ export async function buildCvContent(supabase: any, path: string, prompt: string
     return `${prompt}\n\nTEXTO DEL CV (extraído de Word):\n${text.slice(0, 30000)}`;
   }
 
-  let s = "";
-  for (let i = 0; i < buf.length; i++) s += String.fromCharCode(buf[i]);
+  if (buf.byteLength > MAX_AI_CV_BYTES) {
+    const mb = (buf.byteLength / (1024 * 1024)).toFixed(1);
+    throw new Error(`El archivo CV supera el tamaño máximo de 10 MB para análisis con IA (${mb} MB).`);
+  }
+
   return [
     { type: "text", text: prompt },
-    { type: "file", file: { filename: "cv.pdf", file_data: `data:${mime};base64,${btoa(s)}` } },
+    { type: "file", file: { filename: "cv.pdf", file_data: `data:${mime};base64,${uint8ToBase64(buf)}` } },
   ];
 }
