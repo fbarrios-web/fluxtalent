@@ -24,6 +24,8 @@ import { ScreeningEditor } from "./app.vacancies.new";
 import { vacancyPublicUrl } from "@/lib/vacancy-url";
 import { useT } from "@/lib/i18n";
 import { applicationAge, birthDateFieldId } from "@/lib/age";
+import { isFreddoOrg } from "@/lib/freddo-rules";
+import { Checkbox } from "@/components/ui/checkbox";
 
 const STAGES = [
   { id: "received",    label: "Recibidos",     color: "bg-slate-200 text-slate-700 dark:bg-slate-500/20 dark:text-slate-200" },
@@ -93,14 +95,15 @@ function VacancyDetail() {
     refetchInterval: 5000,
   });
 
-  const { data: orgCfg } = useQuery<{ birthFieldId: string | null } | null>({
+  const { data: orgCfg } = useQuery<{ birthFieldId: string | null; isFreddo: boolean } | null>({
     queryKey: ["vacancy-org-cfg", v?.org_id],
     enabled: !!v?.org_id,
     queryFn: async () => {
-      const { data } = await supabase.from("organizations").select("custom_features, sensitive_fields").eq("id", v.org_id).maybeSingle();
+      const { data } = await supabase.from("organizations").select("name, custom_features, sensitive_fields").eq("id", v.org_id).maybeSingle();
       const cf = (data as any)?.custom_features ?? {};
       return {
         birthFieldId: cf.sensitive_fields === true ? birthDateFieldId((data as any)?.sensitive_fields) : null,
+        isFreddo: isFreddoOrg(data as any),
       };
     },
   });
@@ -141,7 +144,12 @@ function VacancyDetail() {
     qc.invalidateQueries({ queryKey: ["vacancy-apps", vacancyId] });
     if ((res as any)?.inviteWarning) toast.warning((res as any).inviteWarning);
     else if (stage.startsWith("interview_")) toast.success(t("Invitación enviada al postulante"));
-    else if (stage === "rejected") toast.success(t('Email de "No avanza" enviado'));
+    else if (stage === "rejected") {
+      const r = (res as any)?.rejection;
+      if (r === "scheduled") toast.success(t('Email de "No avanza" programado: sale en 72 hs, de lunes a viernes de 10 a 17 hs'));
+      else if (r === "disabled") toast.success(t('Movido a "No avanza" sin enviar email'));
+      else toast.success(t('Email de "No avanza" enviado'));
+    }
   }
 
   return (
@@ -160,6 +168,19 @@ function VacancyDetail() {
               {v.status === "active" ? t("Activa") : t("Desactivada")}
             </span>
           </div>
+          {orgCfg?.isFreddo && (
+            <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-sm">
+              <Checkbox
+                checked={!!v.rejection_email_disabled}
+                onCheckedChange={async (c) => {
+                  await update({ data: { id: v.id, patch: { rejection_email_disabled: c === true } } });
+                  qc.invalidateQueries({ queryKey: ["vacancy", vacancyId] });
+                  toast.success(c === true ? t('No se enviarán mails de "No avanza" en esta vacante') : t('Los mails de "No avanza" vuelven a enviarse'));
+                }}
+              />
+              <span>{t('No enviar mail de "No avanza"')}</span>
+            </label>
+          )}
           <p className="text-sm text-muted-foreground md:text-base">{v.area ?? "—"} · {v.seniority ?? "—"} · {v.modality ?? "—"} · {t("match mínimo {n}%", { n: v.min_match })}</p>
         </div>
         <div className="col-span-2 flex w-full flex-wrap items-center gap-2 sm:col-span-1 sm:w-auto">
@@ -179,8 +200,9 @@ function VacancyDetail() {
             onClick={async () => {
               const { data: org } = await supabase.from("organizations").select("name, custom_features").eq("id", v.org_id).maybeSingle();
               // Full export (all screening answers + form data) for every org except Freddo.
-              const isFreddo = /freddo/i.test(String((org as any)?.name ?? ""));
-              const withAnswers = !isFreddo || (org as any)?.custom_features?.export_screening === true;
+              const isFreddo = isFreddoOrg(org as any);
+              // Freddo: todas las respuestas filtro + CUIL, fecha de nacimiento, zona y localidad.
+              const withAnswers = true;
               const extra = !isFreddo;
               let answers: Record<string, Record<string, unknown>> = {};
               let qs: string[] = [];
@@ -188,12 +210,14 @@ function VacancyDetail() {
               if (withAnswers) {
                 const [{ data: sq }, { data: ans }] = await Promise.all([
                   supabase.from("screening_questions").select("question, position").eq("vacancy_id", v.id).order("position"),
-                  supabase.from("applications").select("id, screening_answers, linkedin, created_at, source").eq("vacancy_id", v.id).limit(5000),
+                  supabase.from("applications").select("id, screening_answers, sensitive_answers, linkedin, created_at, source").eq("vacancy_id", v.id).limit(5000),
                 ]);
                 qs = (sq ?? []).map((q: any) => q.question);
                 for (const r of ans ?? []) { answers[(r as any).id] = ((r as any).screening_answers ?? {}) as any; meta[(r as any).id] = r; }
                 for (const a of Object.values(answers)) for (const k of Object.keys(a)) if (!qs.includes(k)) qs.push(k);
               }
+              const sa = (id: string, ...keys: string[]) => { const o = (meta[id]?.sensitive_answers ?? {}) as Record<string, unknown>; for (const k of keys) { const x = o[k]; if (x != null && String(x) !== "") return String(x); } return ""; };
+              const fmtDate = (x: string) => /^\d{4}-\d{2}-\d{2}$/.test(x) ? x.split("-").reverse().join("/") : x;
               const fmt = (x: unknown) => x == null ? "" : Array.isArray(x) ? x.join(", ") : typeof x === "object" ? JSON.stringify(x) : String(x);
               const rows = (apps ?? []).map((a: any) => [
                 `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim(),
@@ -207,11 +231,12 @@ function VacancyDetail() {
                   (meta[a.id]?.created_at ?? a.created_at) ? new Date(meta[a.id]?.created_at ?? a.created_at).toLocaleString("es-AR") : "",
                   meta[a.id]?.source ?? a.source ?? "",
                 ] : []),
+                ...(isFreddo ? [sa(a.id, "cuil", "dni"), fmtDate(sa(a.id, "birth_date")), sa(a.id, "zona"), sa(a.id, "localidad")] : []),
                 ...qs.map(q => fmt(answers[a.id]?.[q])),
               ]);
               downloadCSV(
                 `postulantes-${v.public_slug ?? v.id}`,
-                [t("Postulante"), t("Email"), t("Teléfono"), t("CV"), t("Estado"), t("Match %"), ...(extra ? [t("LinkedIn"), t("Fecha de postulación"), t("Origen")] : []), ...qs],
+                [t("Postulante"), t("Email"), t("Teléfono"), t("CV"), t("Estado"), t("Match %"), ...(extra ? [t("LinkedIn"), t("Fecha de postulación"), t("Origen")] : []), ...(isFreddo ? [t("CUIL"), t("Fecha de nacimiento"), t("Zona"), t("Localidad")] : []), ...qs],
                 rows,
               );
             }}

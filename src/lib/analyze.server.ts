@@ -134,8 +134,8 @@ Extraé experiencia, formación y skills del CV. Calculá match (0-100) general 
         payload: { reason: `match ${result.match_score}% < ${min}%` },
       });
       // Dispara el email de "No avanza" (best-effort: no rompe el análisis).
-      const { sendAutoRejectionEmail } = await import("@/lib/stage-email.server");
-      await sendAutoRejectionEmail(supabaseAdmin, app.id);
+      const { dispatchRejectionEmail } = await import("@/lib/stage-email.server");
+      await dispatchRejectionEmail(supabaseAdmin, null, app.id);
     }
 
   } catch (e) {

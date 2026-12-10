@@ -148,6 +148,8 @@ export type Database = {
           phone: string | null
           recruiter_notes: string | null
           red_flags: string[] | null
+          rejection_email_due_at: string | null
+          rejection_email_sender_id: string | null
           screening_answers: Json | null
           sensitive_answers: NonNullable<Json>
           source: string | null
@@ -179,6 +181,8 @@ export type Database = {
           phone?: string | null
           recruiter_notes?: string | null
           red_flags?: string[] | null
+          rejection_email_due_at?: string | null
+          rejection_email_sender_id?: string | null
           screening_answers?: Json | null
           sensitive_answers?: NonNullable<Json>
           source?: string | null
@@ -209,6 +213,8 @@ export type Database = {
           phone?: string | null
           recruiter_notes?: string | null
           red_flags?: string[] | null
+          rejection_email_due_at?: string | null
+          rejection_email_sender_id?: string | null
           screening_answers?: Json | null
           sensitive_answers?: NonNullable<Json>
           source?: string | null
@@ -1469,6 +1475,7 @@ export type Database = {
           org_id: string
           public_host: string | null
           public_slug: string
+          rejection_email_disabled: boolean
           requirements: string | null
           responsibilities: string | null
           seniority: Database["public"]["Enums"]["seniority"] | null
@@ -1494,6 +1501,7 @@ export type Database = {
           org_id: string
           public_host?: string | null
           public_slug?: string
+          rejection_email_disabled?: boolean
           requirements?: string | null
           responsibilities?: string | null
           seniority?: Database["public"]["Enums"]["seniority"] | null
@@ -1518,6 +1526,7 @@ export type Database = {
           org_id?: string
           public_host?: string | null
           public_slug?: string
+          rejection_email_disabled?: boolean
           requirements?: string | null
           responsibilities?: string | null
           seniority?: Database["public"]["Enums"]["seniority"] | null

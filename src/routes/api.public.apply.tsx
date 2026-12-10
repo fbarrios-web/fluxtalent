@@ -107,7 +107,17 @@ export const Route = createFileRoute("/api/public/apply")({
                 if (!v) return Response.json({ error: "Respondé todas las preguntas obligatorias" }, { status: 400, headers: cors });
                 if (f.type === "number" && !Number.isFinite(Number(v))) return Response.json({ error: `El campo "${f.label}" debe ser un número.` }, { status: 400, headers: cors });
                 if (f.type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(v)) return Response.json({ error: `El campo "${f.label}" debe ser una fecha válida.` }, { status: 400, headers: cors });
-                if (v.length > 200) return Response.json({ error: `El campo "${f.label}" es demasiado largo.` }, { status: 400, headers: cors });
+                if (f.type === "cuil") {
+                  const { isValidCuil } = await import("@/lib/freddo-rules");
+                  if (!isValidCuil(v)) return Response.json({ error: "El CUIL no es válido. Revisá los 11 números." }, { status: 400, headers: cors });
+                }
+                if (f.type === "select") {
+                  const allowed: string[] = f.depends_on
+                    ? (((f.option_groups ?? {}) as Record<string, string[]>)[String(raw[f.depends_on] ?? "").trim()] ?? [])
+                    : ((f.options ?? []) as string[]);
+                  if (!allowed.includes(v)) return Response.json({ error: `Elegí una opción válida en "${f.label}".` }, { status: 400, headers: cors });
+                }
+                                if (v.length > 200) return Response.json({ error: `El campo "${f.label}" es demasiado largo.` }, { status: 400, headers: cors });
                 sensitiveAnswers[String(f.id)] = v;
               }
             }
@@ -116,13 +126,16 @@ export const Route = createFileRoute("/api/public/apply")({
           // Una única postulación por persona y vacante: bloquear por DNI
           // (campo fijo de datos personales o pregunta filtro con "DNI"/"documento").
           {
-            const digits = (s: unknown) => String(s ?? "").replace(/\D/g, "");
-            const isDniLabel = (s: unknown) => /\bdni\b|documento/i.test(String(s ?? ""));
-            const dniFieldIds = new Set(
-              ((orgCfg?.sensitive_fields ?? []) as any[])
-                .filter(f => isDniLabel(f?.label) || String(f?.id) === "dni")
+            // CUIL y DNI se comparan por el número de DNI (el CUIL lo contiene).
+            const { dniFromIdentity } = await import("@/lib/freddo-rules");
+            const digits = (s: unknown) => dniFromIdentity(s);
+            const isDniLabel = (s: unknown) => /\bdni\b|\bcuil\b|\bcuit\b|documento/i.test(String(s ?? ""));
+            const dniFieldIds = new Set([
+              "dni", "cuil",
+              ...((orgCfg?.sensitive_fields ?? []) as any[])
+                .filter(f => isDniLabel(f?.label) || f?.type === "cuil")
                 .map(f => String(f.id)),
-            );
+            ]);
             const extractDni = (sens: any, scr: any): string => {
               for (const id of dniFieldIds) {
                 const d = digits(sens?.[id]);
@@ -252,8 +265,8 @@ export const Route = createFileRoute("/api/public/apply")({
           // Descarte automático por respuestas de filtro: mail de "No avanza".
           if (autoDiscard) {
             try {
-              const { sendAutoRejectionEmail } = await import("@/lib/stage-email.server");
-              await sendAutoRejectionEmail(supabaseAdmin, appRow.id);
+              const { dispatchRejectionEmail } = await import("@/lib/stage-email.server");
+              await dispatchRejectionEmail(supabaseAdmin, null, appRow.id);
             } catch (e) { console.error("[apply] auto-reject email", e); }
           }
 

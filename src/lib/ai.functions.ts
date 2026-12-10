@@ -182,8 +182,8 @@ export const analyzeApplication = createServerFn({ method: "POST" })
           payload: { reason: `match ${result.match_score}% < ${min}%` },
         });
         try {
-          const { sendStageEmail } = await import("@/lib/scheduling.functions");
-          await sendStageEmail(supabase as any, context.userId, app.id, "rejection");
+          const { dispatchRejectionEmail } = await import("@/lib/stage-email.server");
+          await dispatchRejectionEmail(supabase as any, context.userId, app.id);
         } catch { /* noop */ }
       }
       return { ok: true, match_score: result.match_score };

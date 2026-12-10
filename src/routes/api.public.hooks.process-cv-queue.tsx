@@ -58,9 +58,16 @@ export const Route = createFileRoute("/api/public/hooks/process-cv-queue")({
           return Response.json({ ok: false, error: claimErr.message }, { status: 500 });
         }
 
+        // Mails de "No avanza" diferidos (Freddo): 72 hs, lunes a viernes 10-17.
+        let rejectionsSent = 0;
+        try {
+          const { sendDueRejectionEmails } = await import("@/lib/stage-email.server");
+          rejectionsSent = await sendDueRejectionEmails(supabaseAdmin);
+        } catch (e) { console.error("[process-cv-queue] due rejections", e); }
+
         const ids: string[] = (claimed ?? []).map((r: any) => r.application_id as string);
         if (ids.length === 0) {
-          return Response.json({ ok: true, processed: 0, failed: 0, ids: [] });
+          return Response.json({ ok: true, processed: 0, failed: 0, ids: [], rejectionsSent });
         }
 
         let processed = 0;

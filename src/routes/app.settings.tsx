@@ -80,7 +80,7 @@ function Settings() {
   const [dni, setDni] = useState("");
   const [birthDate, setBirthDate] = useState("");
   const [phone, setPhone] = useState("");
-  const [sensitiveFields, setSensitiveFields] = useState<{ id: string; label: string; type: "text" | "number" | "date" }[]>([]);
+  const [sensitiveFields, setSensitiveFields] = useState<{ id: string; label: string; type: string; [k: string]: unknown }[]>([]);
   const [saving, setSaving] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -103,7 +103,7 @@ function Settings() {
       setLogoUrl(org.logo_url ?? "");
       setSignature(org.signature_html ?? "");
       setSignatureImageUrl((org as any).signature_image_url ?? "");
-      setSensitiveFields((((org as any).sensitive_fields ?? []) as any[]).map(f => ({ id: String(f.id), label: String(f.label), type: f.type ?? "text" })));
+      setSensitiveFields((((org as any).sensitive_fields ?? []) as any[]).map(f => ({ ...f, id: String(f.id), label: String(f.label), type: f.type ?? "text" })));
       setTimezone((org as any).timezone ?? "America/Argentina/Buenos_Aires");
       signedPreview(org.logo_url ?? "").then(setLogoPreview);
       signedPreview((org as any).signature_image_url ?? "").then(setSignaturePreview);
@@ -170,8 +170,8 @@ function Settings() {
         signature_image_url: signatureImageUrl || null,
         sensitive_fields: sensitiveFields
           .filter(f => f.label.trim())
-          .slice(0, 3)
-          .map((f, i) => ({ id: f.id, label: f.label.trim(), type: f.type, position: i })),
+          .slice(0, 6)
+          .map((f, i) => ({ ...f, id: f.id, label: f.label.trim(), type: f.type, position: i })),
         timezone: timezone || "America/Argentina/Buenos_Aires",
       };
       const { error } = await supabase.from("organizations").update(patch as any).eq("id", org.id);
@@ -311,7 +311,7 @@ function Settings() {
               </p>
               <ul className="space-y-1 text-sm">
                 {sensitiveFields.map(f => (
-                  <li key={f.id}>• {f.label} <span className="text-muted-foreground">({f.type === "date" ? t("Fecha") : f.type === "number" ? t("Número") : t("Texto")})</span></li>
+                  <li key={f.id}>• {f.label} <span className="text-muted-foreground">({f.type === "date" ? t("Fecha") : f.type === "number" ? t("Número") : f.type === "cuil" ? "CUIL" : f.type === "select" ? t("Lista de opciones") : t("Texto")})</span></li>
                 ))}
               </ul>
             </section>

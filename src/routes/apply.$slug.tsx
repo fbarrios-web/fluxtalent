@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { isValidLinkedin } from "@/lib/linkedin";
 import { useT } from "@/lib/i18n";
 import { MAIN_APP_HOST } from "@/lib/vacancy-url";
+import { isValidCuil } from "@/lib/freddo-rules";
 
 export const Route = createFileRoute("/apply/$slug")({
   staticData: { sitemap: false },
@@ -97,7 +98,9 @@ function ApplyPage() {
     if (reqMissing) { toast.error(t("Respondé todas las preguntas obligatorias")); return; }
     const sensFields: any[] = vacancy.sensitive_fields ?? [];
     const sensMissing = sensFields.some((f: any) => !String(sensitiveAnswers[f.id] ?? "").trim());
+    const badCuil = sensFields.find((f: any) => f.type === "cuil" && !isValidCuil(sensitiveAnswers[f.id]));
     if (sensMissing) { toast.error(t("Respondé todas las preguntas obligatorias")); return; }
+    if (badCuil) { toast.error(t("El CUIL no es válido. Revisá los 11 números.")); return; }
     if (!cv) { toast.error(t("Adjuntá tu CV para postularte.")); return; }
     if (!form.phone.trim()) { toast.error(t("El teléfono es obligatorio.")); return; }
     if (form.linkedin.trim() && !isValidLinkedin(form.linkedin)) {
@@ -230,13 +233,41 @@ function ApplyPage() {
             {!!(vacancy.sensitive_fields ?? []).length && (vacancy.sensitive_fields as any[]).map((f: any) => (
               <div key={f.id}>
                 <Label>{f.label} *</Label>
-                <Input
-                  required
-                  type={f.type === "date" ? "date" : f.type === "number" ? "number" : "text"}
-                  inputMode={f.type === "number" ? "numeric" : undefined}
-                  value={sensitiveAnswers[f.id] ?? ""}
-                  onChange={e => setSensitiveAnswers(a => ({ ...a, [f.id]: e.target.value }))}
-                />
+                {f.type === "select" ? (() => {
+                  const opts: string[] = f.depends_on
+                    ? (((f.option_groups ?? {}) as Record<string, string[]>)[sensitiveAnswers[f.depends_on] ?? ""] ?? [])
+                    : (f.options ?? []);
+                  return (
+                    <select
+                      required
+                      className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
+                      value={sensitiveAnswers[f.id] ?? ""}
+                      disabled={!!f.depends_on && !sensitiveAnswers[f.depends_on]}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setSensitiveAnswers(a => {
+                          const next: Record<string, string> = { ...a, [f.id]: val };
+                          // Al cambiar la zona se limpia la localidad que dependía de ella.
+                          for (const g of (vacancy.sensitive_fields as any[])) if (g.depends_on === f.id) next[g.id] = "";
+                          return next;
+                        });
+                      }}
+                    >
+                      <option value="">{f.depends_on && !sensitiveAnswers[f.depends_on] ? t("Elegí primero la zona") : t("Seleccioná…")}</option>
+                      {opts.map(o => <option key={o} value={o}>{o}</option>)}
+                    </select>
+                  );
+                })() : (
+                  <Input
+                    required
+                    type={f.type === "date" ? "date" : f.type === "number" ? "number" : "text"}
+                    inputMode={f.type === "number" || f.type === "cuil" ? "numeric" : undefined}
+                    placeholder={f.type === "cuil" ? "20-12345678-3" : undefined}
+                    maxLength={f.type === "cuil" ? 13 : undefined}
+                    value={sensitiveAnswers[f.id] ?? ""}
+                    onChange={e => setSensitiveAnswers(a => ({ ...a, [f.id]: e.target.value }))}
+                  />
+                )}
               </div>
             ))}
           </div>

@@ -34,6 +34,8 @@ function eventLabel(e: any, tr: (s: string, vars?: any) => string): string {
   if (t === "stage_change") return tr("Movido a {stage}", { stage: tr(STAGE_LABEL[p.stage] ?? p.stage) });
   if (t === "email_sent") return p.kind ? tr("Email enviado ({kind})", { kind: tr(EMAIL_KIND_LABEL[p.kind] ?? p.kind) }) : tr("Email enviado");
   if (t === "rejection_email_sent") return tr('Email de "No avanza" enviado');
+  if (t === "rejection_email_scheduled") return p.due_at ? tr('Email de "No avanza" programado para el {date}', { date: new Date(p.due_at).toLocaleString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", dateStyle: "short", timeStyle: "short" }) }) : tr('Email de "No avanza" programado');
+  if (t === "rejection_email_failed") return tr('No se pudo enviar el email de "No avanza"');
   if (t === "auto_reject") return p.reason ? tr("Movido a No avanza automáticamente ({reason})", { reason: p.reason }) : tr("Movido a No avanza automáticamente");
 
   if (t === "offer_email_sent") return tr("Email de oferta enviado");

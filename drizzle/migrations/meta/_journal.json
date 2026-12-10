@@ -85,6 +85,13 @@
       "when": 1796125094704,
       "tag": "0011_cap_stale_ai_analysis_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796904457403,
+      "tag": "0012_freddo_delayed_rejection_email",
+      "breakpoints": true
     }
   ]
 }

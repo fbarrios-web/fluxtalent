@@ -35,7 +35,7 @@ export const createVacancy = createServerFn({ method: "POST" })
       min_match: z.number().int().min(0).max(100).default(60),
       status: z.enum(["draft", "active", "paused", "closed"]).default("draft"),
       screening: z.array(screeningQuestionSchema).max(10).default([]),
-      sensitive_field_ids: z.array(z.string().max(60)).max(3).optional(),
+      sensitive_field_ids: z.array(z.string().max(60)).max(6).optional(),
     }).parse(input))
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -151,7 +151,8 @@ export const updateVacancy = createServerFn({ method: "POST" })
         requirements: z.string().optional(),
         nice_to_have: z.string().optional(),
         competencies: z.array(z.string()).optional(),
-        sensitive_field_ids: z.array(z.string().max(60)).max(3).optional(),
+        sensitive_field_ids: z.array(z.string().max(60)).max(6).optional(),
+        rejection_email_disabled: z.boolean().optional(),
       }),
       screening: z.array(screeningQuestionSchema).max(10).optional(),
     }).parse(input))
@@ -214,9 +215,9 @@ export const updateVacancy = createServerFn({ method: "POST" })
         );
         // Send rejection email to each (best-effort, in parallel)
         try {
-          const { sendStageEmail } = await import("@/lib/scheduling.functions");
+          const { dispatchRejectionEmail } = await import("@/lib/stage-email.server");
           await Promise.allSettled(
-            ids.map((id: string) => sendStageEmail(context.supabase as any, context.userId, id, "rejection")),
+            ids.map((id: string) => dispatchRejectionEmail(context.supabase as any, context.userId, id)),
           );
         } catch { /* noop */ }
         autoRejected = ids.length;
@@ -234,7 +235,9 @@ export const moveApplicationStage = createServerFn({ method: "POST" })
       stage: z.enum(["received", "read", "shortlisted", "interview_1", "interview_2", "interview_3", "offer", "hired", "rejected"]),
     }).parse(input))
   .handler(async ({ data, context }) => {
-    const { error } = await context.supabase.from("applications").update({ stage: data.stage }).eq("id", data.id);
+    const { error } = await context.supabase.from("applications").update(
+      data.stage === "rejected" ? { stage: data.stage } : { stage: data.stage, rejection_email_due_at: null },
+    ).eq("id", data.id);
     if (error) throw error;
     await context.supabase.from("application_events").insert({
       application_id: data.id,
@@ -245,6 +248,7 @@ export const moveApplicationStage = createServerFn({ method: "POST" })
 
     // Auto-trigger emails based on new stage
     let inviteWarning: string | null = null;
+    let rejection: string | null = null;
     if (data.stage === "interview_1" || data.stage === "interview_2" || data.stage === "interview_3") {
       try {
         const { inviteForInterview } = await import("@/lib/scheduling.functions");
@@ -252,15 +256,20 @@ export const moveApplicationStage = createServerFn({ method: "POST" })
       } catch (e: any) {
         inviteWarning = e?.message ?? "No se pudo enviar la invitación";
       }
-    } else if (data.stage === "rejected" || data.stage === "offer") {
+    } else if (data.stage === "rejected") {
+      const { dispatchRejectionEmail } = await import("@/lib/stage-email.server");
+      const r = await dispatchRejectionEmail(context.supabase as any, context.userId, data.id);
+      rejection = r.status;
+      if (r.status === "failed") inviteWarning = r.error ?? "No se pudo enviar el email";
+    } else if (data.stage === "offer") {
       try {
         const { sendStageEmail } = await import("@/lib/scheduling.functions");
-        await sendStageEmail(context.supabase as any, context.userId, data.id, data.stage === "rejected" ? "rejection" : "offer");
+        await sendStageEmail(context.supabase as any, context.userId, data.id, "offer");
       } catch (e: any) {
         inviteWarning = e?.message ?? "No se pudo enviar el email";
       }
     }
-    return { ok: true, inviteWarning };
+    return { ok: true, inviteWarning, rejection };
   });
 
 export const markApplicationRead = createServerFn({ method: "POST" })
