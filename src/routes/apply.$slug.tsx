@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Loader2, CheckCircle2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { isValidLinkedin } from "@/lib/linkedin";
@@ -232,19 +233,17 @@ function ApplyPage() {
             <div className="md:col-span-2"><Label>LinkedIn</Label><Input placeholder="https://linkedin.com/in/…" value={form.linkedin} onChange={e => setForm(f => ({ ...f, linkedin: e.target.value }))} /></div>
             {!!(vacancy.sensitive_fields ?? []).length && (vacancy.sensitive_fields as any[]).map((f: any) => (
               <div key={f.id}>
-                <Label>{f.label} *</Label>
+                <Label htmlFor={`sensitive-${f.id}`}>{f.label} *</Label>
                 {f.type === "select" ? (() => {
                   const opts: string[] = f.depends_on
                     ? (((f.option_groups ?? {}) as Record<string, string[]>)[sensitiveAnswers[f.depends_on] ?? ""] ?? [])
                     : (f.options ?? []);
                   return (
-                    <select
+                    <Select
                       required
-                      className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
                       value={sensitiveAnswers[f.id] ?? ""}
                       disabled={!!f.depends_on && !sensitiveAnswers[f.depends_on]}
-                      onChange={e => {
-                        const val = e.target.value;
+                      onValueChange={val => {
                         setSensitiveAnswers(a => {
                           const next: Record<string, string> = { ...a, [f.id]: val };
                           // Al cambiar la zona se limpia la localidad que dependía de ella.
@@ -253,12 +252,17 @@ function ApplyPage() {
                         });
                       }}
                     >
-                      <option value="">{f.depends_on && !sensitiveAnswers[f.depends_on] ? t("Elegí primero la zona") : t("Seleccioná…")}</option>
-                      {opts.map(o => <option key={o} value={o}>{o}</option>)}
-                    </select>
+                      <SelectTrigger id={`sensitive-${f.id}`}>
+                        <SelectValue placeholder={f.depends_on && !sensitiveAnswers[f.depends_on] ? t("Elegí primero la zona") : t("Seleccioná…")} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {opts.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
                   );
                 })() : (
                   <Input
+                    id={`sensitive-${f.id}`}
                     required
                     type={f.type === "date" ? "date" : f.type === "number" ? "number" : "text"}
                     inputMode={f.type === "number" || f.type === "cuil" ? "numeric" : undefined}
