@@ -77,13 +77,14 @@ export const Route = createFileRoute("/api/public/apply")({
           }
 
           // Una única postulación por persona y vacante: bloquear por email.
-          const DUP_MSG = "Ya te postulaste a esta vacante. Solo se permite una postulación por persona.";
-          const { data: dupRows } = await supabaseAdmin
+          const { DUPLICATE_APPLICATION_MESSAGE: DUP_MSG, extractApplicationIdentity, identityFieldIds, hasApplicationIdentity } = await import("@/lib/application-identity");
+          const { data: dupRows, error: dupError } = await supabaseAdmin
             .from("applications")
             .select("id")
             .eq("vacancy_id", vac.id)
             .ilike("email", email)
             .limit(1);
+          if (dupError) throw dupError;
           if (dupRows && dupRows.length) {
             return Response.json({ error: DUP_MSG }, { status: 409, headers: cors });
           }
@@ -126,36 +127,22 @@ export const Route = createFileRoute("/api/public/apply")({
           // Una única postulación por persona y vacante: bloquear por DNI
           // (campo fijo de datos personales o pregunta filtro con "DNI"/"documento").
           {
-            // CUIL y DNI se comparan por el número de DNI (el CUIL lo contiene).
-            const { dniFromIdentity } = await import("@/lib/freddo-rules");
-            const digits = (s: unknown) => dniFromIdentity(s);
-            const isDniLabel = (s: unknown) => /\bdni\b|\bcuil\b|\bcuit\b|documento/i.test(String(s ?? ""));
-            const dniFieldIds = new Set([
-              "dni", "cuil",
-              ...((orgCfg?.sensitive_fields ?? []) as any[])
-                .filter(f => isDniLabel(f?.label) || f?.type === "cuil")
-                .map(f => String(f.id)),
-            ]);
-            const extractDni = (sens: any, scr: any): string => {
-              for (const id of dniFieldIds) {
-                const d = digits(sens?.[id]);
-                if (d.length >= 6) return d;
-              }
-              for (const [k, val] of Object.entries(scr ?? {})) {
-                if (!isDniLabel(k)) continue;
-                const d = digits(Array.isArray(val) ? val[0] : val);
-                if (d.length >= 6) return d;
-              }
-              return "";
-            };
-            const myDni = extractDni(sensitiveAnswers, answers);
+            const ids = identityFieldIds(orgCfg?.sensitive_fields);
+            const myDni = extractApplicationIdentity(sensitiveAnswers, answers, ids);
             if (myDni) {
-              const { data: prev } = await supabaseAdmin
-                .from("applications")
-                .select("sensitive_answers, screening_answers")
-                .eq("vacancy_id", vac.id)
-                .limit(5000);
-              if ((prev ?? []).some((p: any) => extractDni(p.sensitive_answers, p.screening_answers) === myDni)) {
+              // PostgREST caps each response; a larger limit does not fetch every row.
+              // Stable pages include historical/rejected applications beyond the first 1,000.
+              const duplicate = await hasApplicationIdentity(myDni, ids, async (offset, pageSize) => {
+                const { data: prev, error: identityError } = await supabaseAdmin
+                  .from("applications")
+                  .select("id, sensitive_answers, screening_answers")
+                  .eq("vacancy_id", vac.id)
+                  .order("id")
+                  .range(offset, offset + pageSize - 1);
+                if (identityError) throw identityError;
+                return prev ?? [];
+              });
+              if (duplicate) {
                 return Response.json({ error: DUP_MSG }, { status: 409, headers: cors });
               }
             }
@@ -258,6 +245,10 @@ export const Route = createFileRoute("/api/public/apply")({
             .select("id")
             .single();
           if (insErr) {
+            if (cv_url) await supabaseAdmin.storage.from("cvs").remove([cv_url]);
+            if (insErr.code === "23505") {
+              return Response.json({ error: DUP_MSG }, { status: 409, headers: cors });
+            }
             console.error("[apply] insert", insErr);
             return Response.json({ error: "Error al procesar la postulación. Intentá de nuevo." }, { status: 500, headers: cors });
           }

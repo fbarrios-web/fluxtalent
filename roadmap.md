@@ -12,3 +12,4 @@
 - [x] Publish verification tag and sitemap, verify https://fluxtalent.lovable.app/ in Search Console and submit the live sitemap; verification 200 and sitemap submission 204. Custom-domain properties and actual indexing remain outside this completed setup.
 - [x] Diagnose Bridge's missing Mercado Pago renewal from provider records and published notification responses.
 - [x] Apply the verified payment once and verify renewed access and the 1,000-CV allowance; fix the confirmed notification failure, link production Mercado Pago, and add return/manual reconciliation.
+- [x] Diagnose Monica Quilis's five Freddo submissions; paginate all historical identities and enforce atomic DNI/CUIL rejection in the database. Valid-CUIL/new-email endpoint returns 409; database insertion rejects the same identity; existing five No avanza rows preserved. Friendly response code changes still require publication.

@@ -1741,6 +1741,10 @@ export type Database = {
     }
     Functions: {
       admin_delete_org: { Args: { _org_id: string }; Returns: undefined }
+      application_identity_key: {
+        Args: { screening: Json; sensitive: Json }
+        Returns: string
+      }
       apply_verified_payment: {
         Args: {
           _amount: number

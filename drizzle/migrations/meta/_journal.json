@@ -92,6 +92,13 @@
       "when": 1796904457403,
       "tag": "0012_freddo_delayed_rejection_email",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797022829903,
+      "tag": "0013_freddo_atomic_application_identity_guard",
+      "breakpoints": true
     }
   ]
 }
