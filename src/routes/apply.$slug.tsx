@@ -1,13 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Loader2, CheckCircle2, Upload } from "lucide-react";
+import { Loader2, CheckCircle2, Upload, CircleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { isValidLinkedin } from "@/lib/linkedin";
 import { useT } from "@/lib/i18n";
@@ -87,10 +87,16 @@ function ApplyPage() {
   const [sensitiveAnswers, setSensitiveAnswers] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
+  const [duplicate, setDuplicate] = useState(false);
+  const duplicateAlert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (duplicate) duplicateAlert.current?.scrollIntoView({ block: "center" });
+  }, [duplicate]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!vacancy) return;
+    setDuplicate(false);
     const reqMissing = (vacancy.screening_questions ?? []).some((q: any) => {
       if (!q.required) return false;
       const v = answers[q.question];
@@ -123,6 +129,10 @@ function ApplyPage() {
         try {
           const res = await fetch("/api/public/apply", { method: "POST", body: fd, signal: ctrl.signal });
           const json = await res.json().catch(() => ({}));
+          if (res.status === 409) {
+            setDuplicate(true);
+            return;
+          }
           if (!res.ok) {
             // 4xx = dato a corregir (no reintentar). 5xx = reintentar.
             const err = Object.assign(new Error(json.error ?? "Error"), { server: res.status < 500, status: res.status });
@@ -354,6 +364,11 @@ function ApplyPage() {
           </div>
         )}
 
+        {duplicate && (
+          <p ref={duplicateAlert} role="alert" className="flex items-center gap-2 rounded-md border border-destructive bg-destructive/10 p-4 font-semibold text-destructive">
+            <CircleAlert className="h-5 w-5 shrink-0" aria-hidden="true" /> {t("Ya te postulaste")}
+          </p>
+        )}
         <Button type="submit" disabled={submitting} className="w-full" size="lg">
           {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} {t("Enviar postulación")}
         </Button>

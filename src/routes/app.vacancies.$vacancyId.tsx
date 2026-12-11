@@ -26,6 +26,7 @@ import { useT } from "@/lib/i18n";
 import { applicationAge, birthDateFieldId } from "@/lib/age";
 import { isFreddoOrg } from "@/lib/freddo-rules";
 import { Checkbox } from "@/components/ui/checkbox";
+import { readAllExportApplications, exportQuestionLabels, vacancyExportRows } from "@/lib/vacancy-export";
 
 const STAGES = [
   { id: "received",    label: "Recibidos",     color: "bg-slate-200 text-slate-700 dark:bg-slate-500/20 dark:text-slate-200" },
@@ -73,6 +74,7 @@ function VacancyDetail() {
   const [tab, setTab] = useState("pipeline");
   const [ageMin, setAgeMin] = useState("");
   const [ageMax, setAgeMax] = useState("");
+  const [exporting, setExporting] = useState(false);
 
 
   const { data: v } = useQuery<any>({
@@ -196,52 +198,36 @@ function VacancyDetail() {
           <Button data-tour="vacancy-link" variant="outline" onClick={copyLink}><Copy className="mr-2 h-3.5 w-3.5" /> {t("Copiar link")}</Button>
           <Button
             variant="outline"
-            disabled={!apps?.length}
+            disabled={!apps?.length || exporting}
             onClick={async () => {
-              const { data: org } = await supabase.from("organizations").select("name, custom_features").eq("id", v.org_id).maybeSingle();
-              // Full export (all screening answers + form data) for every org except Freddo.
-              const isFreddo = isFreddoOrg(org as any);
-              // Freddo: todas las respuestas filtro + CUIL, fecha de nacimiento, zona y localidad.
-              const withAnswers = true;
-              const extra = !isFreddo;
-              let answers: Record<string, Record<string, unknown>> = {};
-              let qs: string[] = [];
-              const meta: Record<string, any> = {};
-              if (withAnswers) {
-                const [{ data: sq }, { data: ans }] = await Promise.all([
+              setExporting(true);
+              try {
+                const [{ data: org, error: orgError }, { data: sq, error: questionsError }, allApps] = await Promise.all([
+                  supabase.from("organizations").select("name, custom_features").eq("id", v.org_id).single(),
                   supabase.from("screening_questions").select("question, position").eq("vacancy_id", v.id).order("position"),
-                  supabase.from("applications").select("id, screening_answers, sensitive_answers, linkedin, created_at, source").eq("vacancy_id", v.id).limit(5000),
+                  readAllExportApplications(async (offset, size) => {
+                    const { data, error } = await supabase.from("applications")
+                      .select("id, first_name, last_name, email, phone, cv_url, stage, match_score, screening_answers, sensitive_answers, linkedin, created_at, source")
+                      .eq("vacancy_id", v.id).order("id").range(offset, offset + size - 1);
+                    if (error) throw error;
+                    return data ?? [];
+                  }),
                 ]);
-                qs = (sq ?? []).map((q: any) => q.question);
-                for (const r of ans ?? []) { answers[(r as any).id] = ((r as any).screening_answers ?? {}) as any; meta[(r as any).id] = r; }
-                for (const a of Object.values(answers)) for (const k of Object.keys(a)) if (!qs.includes(k)) qs.push(k);
-              }
-              const sa = (id: string, ...keys: string[]) => { const o = (meta[id]?.sensitive_answers ?? {}) as Record<string, unknown>; for (const k of keys) { const x = o[k]; if (x != null && String(x) !== "") return String(x); } return ""; };
-              const fmtDate = (x: string) => /^\d{4}-\d{2}-\d{2}$/.test(x) ? x.split("-").reverse().join("/") : x;
-              const fmt = (x: unknown) => x == null ? "" : Array.isArray(x) ? x.join(", ") : typeof x === "object" ? JSON.stringify(x) : String(x);
-              const rows = (apps ?? []).map((a: any) => [
-                `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim(),
-                a.email ?? "",
-                a.phone ?? "",
-                a.cv_url ?? "",
-                a.stage ?? "",
-                a.match_score != null ? `${a.match_score}%` : "",
-                ...(extra ? [
-                  meta[a.id]?.linkedin ?? a.linkedin ?? "",
-                  (meta[a.id]?.created_at ?? a.created_at) ? new Date(meta[a.id]?.created_at ?? a.created_at).toLocaleString("es-AR") : "",
-                  meta[a.id]?.source ?? a.source ?? "",
-                ] : []),
-                ...(isFreddo ? [sa(a.id, "cuil", "dni"), fmtDate(sa(a.id, "birth_date")), sa(a.id, "zona"), sa(a.id, "localidad")] : []),
-                ...qs.map(q => fmt(answers[a.id]?.[q])),
-              ]);
-              downloadCSV(
-                `postulantes-${v.public_slug ?? v.id}`,
-                [t("Postulante"), t("Email"), t("Teléfono"), t("CV"), t("Estado"), t("Match %"), ...(extra ? [t("LinkedIn"), t("Fecha de postulación"), t("Origen")] : []), ...(isFreddo ? [t("CUIL"), t("Fecha de nacimiento"), t("Zona"), t("Localidad")] : []), ...qs],
-                rows,
-              );
+                if (orgError) throw orgError;
+                if (questionsError) throw questionsError;
+                const isFreddo = isFreddoOrg(org);
+                const qs = exportQuestionLabels(allApps, (sq ?? []).map(q => q.question));
+                downloadCSV(
+                  `postulantes-${v.public_slug ?? v.id}`,
+                  [t("Postulante"), t("Email"), t("Teléfono"), t("CV"), t("Estado"), t("Match %"), ...(!isFreddo ? [t("LinkedIn"), t("Fecha de postulación"), t("Origen")] : []), ...(isFreddo ? [t("CUIL"), t("Fecha de nacimiento"), t("Zona"), t("Localidad")] : []), ...qs],
+                  vacancyExportRows(allApps, qs, isFreddo),
+                );
+              } catch {
+                toast.error(t("No pudimos exportar los postulantes. Intentá nuevamente."));
+              } finally { setExporting(false); }
             }}
           >
-            <Download className="mr-2 h-3.5 w-3.5" /> {t("Exportar Excel")}
+            {exporting ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-2 h-3.5 w-3.5" />} {t("Exportar Excel")}
           </Button>
           <a href={applyUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-accent">
             <ExternalLink className="h-3.5 w-3.5" /> {t("Ver form")}

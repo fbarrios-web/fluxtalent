@@ -99,6 +99,7 @@ export const EN_PUBLIC: Record<string, string> = {
   "Entrar": "Log in",
   "Entrevista agendada": "Interview scheduled",
   "Enviar postulación": "Submit application",
+  "Ya te postulaste": "You already applied",
   "Enviar spam o comunicaciones no solicitadas.": "Send spam or unsolicited communications.",
   "Error": "Error",
   "Escribirnos a": "Write to us at",
