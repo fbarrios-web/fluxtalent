@@ -688,7 +688,10 @@ export const updateGroupSlot = createServerFn({ method: "POST" })
       }
     }
     const { error } = await context.supabase.from("availability_slots").update(patch as any).eq("id", data.slotId);
-    if (error) throw error;
+    if (error) {
+      if ((error as any).code === "23505") throw new Error("Ya hay un horario cargado en ese día y horario.");
+      throw error;
+    }
     return { ok: true };
   });
 
