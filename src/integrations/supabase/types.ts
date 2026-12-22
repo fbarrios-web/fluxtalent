@@ -132,6 +132,8 @@ export type Database = {
           ai_next_attempt_at: string | null
           ai_status: string | null
           ai_summary: string | null
+          branch_id: string | null
+          category: string | null
           created_at: string
           cv_text: string | null
           cv_url: string | null
@@ -165,6 +167,8 @@ export type Database = {
           ai_next_attempt_at?: string | null
           ai_status?: string | null
           ai_summary?: string | null
+          branch_id?: string | null
+          category?: string | null
           created_at?: string
           cv_text?: string | null
           cv_url?: string | null
@@ -197,6 +201,8 @@ export type Database = {
           ai_next_attempt_at?: string | null
           ai_status?: string | null
           ai_summary?: string | null
+          branch_id?: string | null
+          category?: string | null
           created_at?: string
           cv_text?: string | null
           cv_url?: string | null
@@ -224,6 +230,13 @@ export type Database = {
           vacancy_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "applications_branch_id_fkey"
+            columns: ["branch_id"]
+            isOneToOne: false
+            referencedRelation: "org_branches"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "applications_org_id_fkey"
             columns: ["org_id"]
@@ -298,12 +311,14 @@ export type Database = {
       availability_slots: {
         Row: {
           booked_count: number
+          branch_id: string | null
           capacity: number
           created_at: string
           end_at: string
           id: string
           location: string | null
           location_url: string | null
+          meet_link: string | null
           org_id: string
           source: string
           stage: string
@@ -314,12 +329,14 @@ export type Database = {
         ComputedFields: never
         Insert: {
           booked_count?: number
+          branch_id?: string | null
           capacity?: number
           created_at?: string
           end_at: string
           id?: string
           location?: string | null
           location_url?: string | null
+          meet_link?: string | null
           org_id: string
           source?: string
           stage?: string
@@ -329,12 +346,14 @@ export type Database = {
         }
         Update: {
           booked_count?: number
+          branch_id?: string | null
           capacity?: number
           created_at?: string
           end_at?: string
           id?: string
           location?: string | null
           location_url?: string | null
+          meet_link?: string | null
           org_id?: string
           source?: string
           stage?: string
@@ -343,6 +362,13 @@ export type Database = {
           vacancy_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "availability_slots_branch_id_fkey"
+            columns: ["branch_id"]
+            isOneToOne: false
+            referencedRelation: "org_branches"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "availability_slots_org_id_fkey"
             columns: ["org_id"]
@@ -927,6 +953,42 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "invoice_requests_org_id_fkey"
+            columns: ["org_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      org_branches: {
+        Row: {
+          address: string | null
+          created_at: string
+          id: string
+          location_url: string | null
+          name: string
+          org_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          address?: string | null
+          created_at?: string
+          id?: string
+          location_url?: string | null
+          name: string
+          org_id: string
+        }
+        Update: {
+          address?: string | null
+          created_at?: string
+          id?: string
+          location_url?: string | null
+          name?: string
+          org_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "org_branches_org_id_fkey"
             columns: ["org_id"]
             isOneToOne: false
             referencedRelation: "organizations"
@@ -1585,8 +1647,11 @@ export type Database = {
           duration_minutes: number
           enabled: boolean
           extra_invitees: NonNullable<Json>
+          format: string | null
           instructions: string | null
           interviewer_email: string | null
+          mode: string | null
+          multi_branch: boolean
           org_id: string
           recruiter_id: string
           stage: string
@@ -1599,8 +1664,11 @@ export type Database = {
           duration_minutes?: number
           enabled?: boolean
           extra_invitees?: NonNullable<Json>
+          format?: string | null
           instructions?: string | null
           interviewer_email?: string | null
+          mode?: string | null
+          multi_branch?: boolean
           org_id: string
           recruiter_id: string
           stage?: string
@@ -1612,8 +1680,11 @@ export type Database = {
           duration_minutes?: number
           enabled?: boolean
           extra_invitees?: NonNullable<Json>
+          format?: string | null
           instructions?: string | null
           interviewer_email?: string | null
+          mode?: string | null
+          multi_branch?: boolean
           org_id?: string
           recruiter_id?: string
           stage?: string
@@ -1860,6 +1931,7 @@ export type Database = {
         | "offer"
         | "hired"
         | "rejected"
+        | "standby"
       seniority:
         | "intern"
         | "junior"
@@ -2009,6 +2081,7 @@ export const Constants = {
         "offer",
         "hired",
         "rejected",
+        "standby",
       ],
       seniority: [
         "intern",

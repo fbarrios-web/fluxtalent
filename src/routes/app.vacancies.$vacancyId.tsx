@@ -24,7 +24,8 @@ import { ScreeningEditor } from "./app.vacancies.new";
 import { vacancyPublicUrl } from "@/lib/vacancy-url";
 import { useT } from "@/lib/i18n";
 import { applicationAge, birthDateFieldId } from "@/lib/age";
-import { isFreddoOrg } from "@/lib/freddo-rules";
+import { isFreddoOrg, CANDIDATE_CATEGORIES, STANDBY_LABEL, MISSING_BRANCH_MESSAGE } from "@/lib/freddo-rules";
+import { freddoExportDetails } from "@/lib/vacancy-export";
 import { Checkbox } from "@/components/ui/checkbox";
 import { readAllExportApplications, exportQuestionLabels, vacancyExportRows } from "@/lib/vacancy-export";
 
@@ -38,7 +39,10 @@ const STAGES = [
   { id: "rejected",    label: "No avanza",      color: "bg-red-200 text-red-800 dark:bg-red-500/20 dark:text-red-200" },
 ] as const;
 // NOTE: labels above are Spanish source keys; translate at render with t(s.label)
-const STAGE_LABEL: Record<string, string> = Object.fromEntries(STAGES.map(s => [s.id, s.label]));
+// Columna exclusiva de las cuentas tipo Freddo: va entre Entrevista 3 y Contratado.
+const STANDBY_STAGE = { id: "standby", label: STANDBY_LABEL, color: "bg-amber-200 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200" } as const;
+const STAGES_WITH_STANDBY = [...STAGES.slice(0, 5), STANDBY_STAGE, ...STAGES.slice(5)];
+const STAGE_LABEL: Record<string, string> = Object.fromEntries(STAGES_WITH_STANDBY.map(s => [s.id, s.label]));
 
 export const Route = createFileRoute("/app/vacancies/$vacancyId")({
   staticData: { sitemap: false },
@@ -75,6 +79,8 @@ function VacancyDetail() {
   const [ageMin, setAgeMin] = useState("");
   const [ageMax, setAgeMax] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [branchFilter, setBranchFilter] = useState("all");
 
 
   const { data: v } = useQuery<any>({
@@ -83,18 +89,6 @@ function VacancyDetail() {
       const { data } = await supabase.from("vacancies").select("*").eq("id", vacancyId).single();
       return data;
     },
-  });
-  const { data: apps } = useQuery({
-    queryKey: ["vacancy-apps", vacancyId],
-    queryFn: async () => {
-      const { data } = await supabase
-        .from("applications")
-        .select("id, first_name, last_name, email, phone, cv_url, stage, match_score, ai_status, ai_last_error, created_at, sensitive_answers")
-        .eq("vacancy_id", vacancyId)
-        .order("match_score", { ascending: false, nullsFirst: false });
-      return data ?? [];
-    },
-    refetchInterval: 5000,
   });
 
   const { data: orgCfg } = useQuery<{ birthFieldId: string | null; isFreddo: boolean } | null>({
@@ -110,6 +104,30 @@ function VacancyDetail() {
     },
   });
   const birthFieldId = orgCfg?.birthFieldId ?? null;
+  const isFreddo = orgCfg?.isFreddo === true;
+  const { data: apps } = useQuery<any[]>({
+    queryKey: ["vacancy-apps", vacancyId, isFreddo],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from("applications")
+        .select(isFreddo
+          ? "id, first_name, last_name, email, phone, cv_url, stage, match_score, ai_status, ai_last_error, created_at, sensitive_answers, category, branch_id, screening_answers"
+          : "id, first_name, last_name, email, phone, cv_url, stage, match_score, ai_status, ai_last_error, created_at, sensitive_answers, category, branch_id")
+        .eq("vacancy_id", vacancyId)
+        .order("match_score", { ascending: false, nullsFirst: false });
+      return (data ?? []) as any[];
+    },
+    refetchInterval: 5000,
+  });
+  const { data: branches } = useQuery({
+    queryKey: ["org-branches", v?.org_id],
+    enabled: isFreddo && !!v?.org_id,
+    queryFn: async () => {
+      const { data } = await supabase.from("org_branches").select("id, name").eq("org_id", v.org_id).order("name");
+      return data ?? [];
+    },
+  });
+  const stages = isFreddo ? STAGES_WITH_STANDBY : STAGES;
 
   if (!v) return <div className="p-10 text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>;
 
@@ -124,6 +142,8 @@ function VacancyDetail() {
       if (minA != null && age < minA) return false;
       if (maxA != null && age > maxA) return false;
     }
+    if (isFreddo && categoryFilter !== "all" && (categoryFilter === "none" ? !!a.category : a.category !== categoryFilter)) return false;
+    if (isFreddo && branchFilter !== "all" && (branchFilter === "none" ? !!a.branch_id : a.branch_id !== branchFilter)) return false;
     return true;
   });
 
@@ -144,7 +164,9 @@ function VacancyDetail() {
   async function onDrop(appId: string, stage: string) {
     const res = await move({ data: { id: appId, stage: stage as any } });
     qc.invalidateQueries({ queryKey: ["vacancy-apps", vacancyId] });
-    if ((res as any)?.inviteWarning) toast.warning((res as any).inviteWarning);
+    const warning = (res as any)?.inviteWarning as string | null | undefined;
+    if (warning === MISSING_BRANCH_MESSAGE) toast.error(t(warning), { duration: 10000 });
+    else if (warning) toast.warning(warning);
     else if (stage.startsWith("interview_")) toast.success(t("Invitación enviada al postulante"));
     else if (stage === "rejected") {
       const r = (res as any)?.rejection;
@@ -263,6 +285,26 @@ function VacancyDetail() {
                 {(ageMin || ageMax) && <button className="text-xs text-primary hover:underline" onClick={() => { setAgeMin(""); setAgeMax(""); }}>{t("Limpiar")}</button>}
               </div>
             )}
+            {isFreddo && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                  <SelectTrigger aria-label={t("Filtrar por categoría")} className="w-44 rounded-full bg-card"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("Todas las categorías")}</SelectItem>
+                    {CANDIDATE_CATEGORIES.map(c => <SelectItem key={c} value={c}>{t("Categoría {c}", { c })}</SelectItem>)}
+                    <SelectItem value="none">{t("Sin categoría")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={branchFilter} onValueChange={setBranchFilter}>
+                  <SelectTrigger aria-label={t("Filtrar por sucursal")} className="w-48 rounded-full bg-card"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("Todas las sucursales")}</SelectItem>
+                    {(branches ?? []).map(b => <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>)}
+                    <SelectItem value="none">{t("Sin sucursal")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
           </div>
         </div>
 
@@ -270,7 +312,7 @@ function VacancyDetail() {
           <IntegrationAlert context="kanban" vacancyId={vacancyId} onGoToAgenda={() => setTab("scheduling")} />
           <div className="flex gap-3 overflow-x-auto overflow-y-hidden pb-4 max-h-[calc(100vh-320px)] md:max-h-[calc(100vh-220px)]">
 
-            {STAGES.map(s => {
+            {stages.map(s => {
               const items = filteredApps.filter((a: any) => a.stage === s.id);
               const isCollapsed = !!collapsed[s.id];
               if (isCollapsed) {
@@ -327,6 +369,7 @@ function VacancyDetail() {
                     items={items}
                     onCardClick={(id) => nav({ to: "/app/candidates/$id", params: { id } })}
                     minMatch={v.min_match}
+                    freddo={isFreddo}
                   />
                 </div>
               );
@@ -915,16 +958,24 @@ function BulkUploadDialog({ vacancyId, onDone }: { vacancyId: string; onDone: ()
   );
 }
 
+/** Zona y localidad del postulante (cuentas tipo Freddo); vacío si no las cargó. */
+function zoneAndLocality(a: any): string {
+  const [, , zone, locality] = freddoExportDetails(a);
+  return [zone, locality].filter(Boolean).join(" · ");
+}
+
 // Virtualized column body. Uses windowing when there are >30 items so
 // vacancies with 100+ candidates stay snappy under load.
 function KanbanColumnBody({
   items,
   onCardClick,
   minMatch,
+  freddo,
 }: {
   items: any[];
   onCardClick: (id: string) => void;
   minMatch?: number;
+  freddo?: boolean;
 }) {
   const parentRef = useRef<HTMLDivElement>(null);
   const shouldVirtualize = items.length > 30;
@@ -958,7 +1009,10 @@ function KanbanColumnBody({
         <MatchPill score={a.match_score} minMatch={minMatch} aiStatus={a.ai_status} aiError={a.ai_last_error} />
       </div>
       <div className="mt-1 flex items-center justify-between gap-2">
-        <span className="truncate text-xs text-muted-foreground">{a.email}</span>
+        <span className="truncate text-xs text-muted-foreground">{freddo ? zoneAndLocality(a) || a.email : a.email}</span>
+        {freddo && a.category && (
+          <span className="shrink-0 rounded-full bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200" title="Categoría">{a.category}</span>
+        )}
       </div>
     </div>
   );

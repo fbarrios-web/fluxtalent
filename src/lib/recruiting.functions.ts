@@ -232,7 +232,7 @@ export const moveApplicationStage = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) =>
     z.object({
       id: z.string().uuid(),
-      stage: z.enum(["received", "read", "shortlisted", "interview_1", "interview_2", "interview_3", "offer", "hired", "rejected"]),
+      stage: z.enum(["received", "read", "shortlisted", "interview_1", "interview_2", "interview_3", "standby", "offer", "hired", "rejected"]),
     }).parse(input))
   .handler(async ({ data, context }) => {
     const { error } = await context.supabase.from("applications").update(
@@ -270,6 +270,97 @@ export const moveApplicationStage = createServerFn({ method: "POST" })
       }
     }
     return { ok: true, inviteWarning, rejection };
+  });
+
+/** Categoría del candidato: A a B- lo lleva a "Stand by"; C a "No avanza". */
+export const setApplicationCategory = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      id: z.string().uuid(),
+      category: z.enum(["A", "A-", "B+", "B", "B-", "C"]).nullable(),
+    }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { stageForCategory } = await import("@/lib/freddo-rules");
+    const { data: current, error: readErr } = await context.supabase.from("applications")
+      .select("id, stage").eq("id", data.id).maybeSingle();
+    if (readErr) throw readErr;
+    if (!current) throw new Error("Postulante no encontrado");
+    const target = data.category ? stageForCategory(data.category) : null;
+    const stageChanged = !!target && target !== current.stage;
+    const { error } = await context.supabase.from("applications").update({
+      category: data.category,
+      ...(stageChanged ? { stage: target } : {}),
+      ...(target === "standby" ? { rejection_email_due_at: null } : {}),
+    }).eq("id", data.id);
+    if (error) throw error;
+    await context.supabase.from("application_events").insert([
+      { application_id: data.id, actor_id: context.userId, type: "category_set", payload: { category: data.category } },
+      ...(stageChanged ? [{ application_id: data.id, actor_id: context.userId, type: "stage_change", payload: { stage: target, category: data.category } }] : []),
+    ]);
+    let rejection: string | null = null;
+    let warning: string | null = null;
+    if (stageChanged && target === "rejected") {
+      const { dispatchRejectionEmail } = await import("@/lib/stage-email.server");
+      const r = await dispatchRejectionEmail(context.supabase as any, context.userId, data.id);
+      rejection = r.status;
+      if (r.status === "failed") warning = r.error ?? "No se pudo enviar el email";
+    }
+    return { ok: true, stage: stageChanged ? target : current.stage, rejection, warning };
+  });
+
+/** Sucursal asignada; si estaba en una entrevista sin invitación, la envía ahora. */
+export const setApplicationBranch = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({ id: z.string().uuid(), branchId: z.string().uuid().nullable() }).parse(input))
+  .handler(async ({ data, context }) => {
+    let branchName: string | null = null;
+    if (data.branchId) {
+      const { data: branch } = await context.supabase.from("org_branches")
+        .select("id, name").eq("id", data.branchId).maybeSingle();
+      if (!branch) throw new Error("Sucursal no encontrada");
+      branchName = branch.name;
+    }
+    const { data: updated, error } = await context.supabase.from("applications")
+      .update({ branch_id: data.branchId }).eq("id", data.id).select("id, stage").maybeSingle();
+    if (error) throw error;
+    if (!updated) throw new Error("Postulante no encontrado");
+    await context.supabase.from("application_events").insert({
+      application_id: data.id, actor_id: context.userId, type: "branch_set", payload: { branch: branchName },
+    });
+    let invited = false;
+    let inviteWarning: string | null = null;
+    const stage = updated.stage;
+    if (data.branchId && (stage === "interview_1" || stage === "interview_2" || stage === "interview_3")) {
+      const { data: booking } = await context.supabase.from("interview_bookings")
+        .select("id").eq("application_id", data.id).eq("stage", stage).maybeSingle();
+      if (!booking) {
+        try {
+          const { inviteForInterview } = await import("@/lib/scheduling.functions");
+          await inviteForInterview(context.supabase as any, context.userId, data.id, stage);
+          invited = true;
+        } catch (e: any) {
+          inviteWarning = e?.message ?? "No se pudo enviar la invitación";
+        }
+      }
+    }
+    return { ok: true, invited, inviteWarning };
+  });
+
+export const sendTrainingEmail = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z.object({
+      applicationId: z.string().uuid(),
+      subject: z.string().trim().min(3).max(200),
+      body: z.string().trim().min(3).max(8000),
+      attachmentPath: z.string().max(500).nullable().optional(),
+      attachmentName: z.string().max(200).nullable().optional(),
+    }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { sendTrainingEmailFor } = await import("@/lib/scheduling.functions");
+    return await sendTrainingEmailFor(context.supabase as any, context.userId, data);
   });
 
 export const markApplicationRead = createServerFn({ method: "POST" })

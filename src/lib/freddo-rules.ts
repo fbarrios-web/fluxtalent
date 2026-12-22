@@ -52,3 +52,32 @@ export function dniFromIdentity(v: unknown): string {
   const d = cuilDigits(v);
   return d.length === 11 ? d.slice(2, 10).replace(/^0+/, "") : d.replace(/^0+/, "");
 }
+
+// ---- Categoría del candidato y columna "Stand by" ----
+export const CANDIDATE_CATEGORIES = ["A", "A-", "B+", "B", "B-", "C"] as const;
+export type CandidateCategory = typeof CANDIDATE_CATEGORIES[number];
+export const STANDBY_LABEL = "Stand by";
+
+/** Categoría C → "No avanza"; A, A-, B+, B y B- → "Stand by". */
+export function stageForCategory(category: CandidateCategory): "standby" | "rejected" {
+  return category === "C" ? "rejected" : "standby";
+}
+
+// ---- Modalidad de las entrevistas por vacante y etapa ----
+export type InterviewSetup = { mode: "in_person" | "virtual"; format: "group" | "individual"; multiBranch: boolean };
+
+/** Sin configuración explícita se mantiene el comportamiento anterior de la cuenta. */
+export function interviewSetup(
+  cfg: { mode?: unknown; format?: unknown; multi_branch?: unknown } | null | undefined,
+  orgInPerson: boolean,
+): InterviewSetup {
+  const mode = cfg?.mode === "in_person" || cfg?.mode === "virtual" ? cfg.mode : orgInPerson ? "in_person" : "virtual";
+  const format = cfg?.format === "group" || cfg?.format === "individual" ? cfg.format : orgInPerson ? "group" : "individual";
+  return { mode, format, multiBranch: mode === "in_person" && cfg?.multi_branch === true };
+}
+
+/** Con multisucursal no se invita a nadie que no tenga sucursal asignada. */
+export function missingBranch(setup: InterviewSetup, branchId: string | null | undefined): boolean {
+  return setup.multiBranch && !branchId;
+}
+export const MISSING_BRANCH_MESSAGE = "Falta seleccionar sucursal";

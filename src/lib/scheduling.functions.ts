@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
+import { interviewSetup, isFreddoOrg, missingBranch, MISSING_BRANCH_MESSAGE } from "@/lib/freddo-rules";
 
 const STAGE_LABELS: Record<string, string> = {
   interview_1: "primera entrevista",
@@ -263,9 +264,55 @@ export const getVacancyScheduling = createServerFn({ method: "GET" })
       .gte("start_at", new Date().toISOString())
       .order("start_at").limit(500);
     const { data: vacOrg } = await context.supabase.from("vacancies")
-      .select("organizations(custom_features)").eq("id", data.vacancyId).maybeSingle();
-    const inPerson = (vacOrg as any)?.organizations?.custom_features?.in_person_interviews === true;
-    return { config: cfg, rules: rules ?? [], slots: slots ?? [], inPerson };
+      .select("org_id, organizations(name, custom_features)").eq("id", data.vacancyId).maybeSingle();
+    const org = (vacOrg as any)?.organizations;
+    const orgInPerson = org?.custom_features?.in_person_interviews === true;
+    const setup = interviewSetup(cfg as any, orgInPerson);
+    // Historial: grupos u horarios ya realizados que tuvieron inscriptos.
+    const { data: pastSlots } = await context.supabase.from("availability_slots")
+      .select("*").eq("vacancy_id", data.vacancyId).eq("stage", data.stage)
+      .lt("start_at", new Date().toISOString()).gt("booked_count", 0)
+      .order("start_at", { ascending: false }).limit(200);
+    const { data: branches } = (vacOrg as any)?.org_id
+      ? await context.supabase.from("org_branches").select("id, name, address, location_url")
+          .eq("org_id", (vacOrg as any).org_id).order("name")
+      : { data: [] };
+    return {
+      config: cfg, rules: rules ?? [], slots: slots ?? [], pastSlots: pastSlots ?? [],
+      branches: branches ?? [], setup, canConfigureMode: isFreddoOrg(org), orgId: ((vacOrg as any)?.org_id ?? null) as string | null,
+      inPerson: setup.mode === "in_person" || setup.format === "group",
+    };
+  });
+
+/** Modalidad de la etapa: presencial o virtual, grupal o individual, multisucursal. */
+export const saveSchedulingMode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({
+    vacancyId: z.string().uuid(),
+    stage: stageEnum.default("interview_1"),
+    mode: z.enum(["in_person", "virtual"]),
+    format: z.enum(["group", "individual"]),
+    multiBranch: z.boolean(),
+  }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { data: vac } = await context.supabase.from("vacancies")
+      .select("id, org_id, created_by").eq("id", data.vacancyId).maybeSingle();
+    if (!vac) throw new Error("Vacante no encontrada");
+    const patch = {
+      mode: data.mode, format: data.format,
+      multi_branch: data.mode === "in_person" && data.multiBranch,
+    };
+    const { data: existing } = await context.supabase.from("vacancy_scheduling")
+      .select("vacancy_id").eq("vacancy_id", data.vacancyId).eq("stage", data.stage).maybeSingle();
+    const { error } = existing
+      ? await context.supabase.from("vacancy_scheduling").update(patch)
+          .eq("vacancy_id", data.vacancyId).eq("stage", data.stage)
+      : await context.supabase.from("vacancy_scheduling").insert({
+          vacancy_id: data.vacancyId, stage: data.stage, org_id: vac.org_id,
+          recruiter_id: vac.created_by ?? context.userId, duration_minutes: 30, enabled: true, ...patch,
+        });
+    if (error) throw error;
+    return { ok: true };
   });
 
 export const saveVacancyScheduling = createServerFn({ method: "POST" })
@@ -444,10 +491,21 @@ export const regenerateSlots = createServerFn({ method: "POST" })
       }
     }
     if (!inserts.length) return { created: 0 };
-    const { error, count } = await context.supabase.from("availability_slots")
-      .upsert(inserts, { onConflict: "vacancy_id,stage,start_at", ignoreDuplicates: true, count: "exact" });
+    // Los horarios ya reservados o cargados a mano se conservan: no se duplican.
+    const taken = new Set<number>();
+    for (let from = 0; ; from += 1000) {
+      const { data: page, error: readErr } = await context.supabase.from("availability_slots")
+        .select("id, start_at").eq("vacancy_id", data.vacancyId).eq("stage", data.stage)
+        .gt("start_at", now.toISOString()).order("id").range(from, from + 999);
+      if (readErr) throw readErr;
+      for (const row of page ?? []) taken.add(new Date(row.start_at).getTime());
+      if ((page?.length ?? 0) < 1000) break;
+    }
+    const fresh = inserts.filter(i => !taken.has(new Date(i.start_at).getTime()));
+    if (!fresh.length) return { created: 0 };
+    const { error } = await context.supabase.from("availability_slots").insert(fresh);
     if (error) throw error;
-    return { created: count ?? inserts.length };
+    return { created: fresh.length };
   });
 
 // Convert "YYYY-MM-DDTHH:mm" interpreted in given IANA tz → UTC Date
@@ -531,8 +589,9 @@ export const addGroupSlot = createServerFn({ method: "POST" })
     startISO: z.string(),
     durationMinutes: z.number().int().min(15).max(480),
     capacity: z.number().int().min(1).max(200),
-    location: z.string().trim().min(2).max(300),
+    location: z.string().trim().max(300).optional().nullable(),
     locationUrl: z.string().trim().url().max(1000).optional().nullable().or(z.literal("").transform(() => null)),
+    branchId: z.string().uuid().optional().nullable(),
   }).parse(input))
   .handler(async ({ data, context }) => {
     const { data: vac } = await context.supabase.from("vacancies")
@@ -541,18 +600,27 @@ export const addGroupSlot = createServerFn({ method: "POST" })
     const start = new Date(data.startISO);
     if (!(start.getTime() > Date.now())) throw new Error("Elegí una fecha y hora futura.");
     const end = new Date(start.getTime() + data.durationMinutes * 60_000);
+    const { data: existingCfg } = await context.supabase.from("vacancy_scheduling")
+      .select("enabled, mode, format, multi_branch").eq("vacancy_id", data.vacancyId).eq("stage", data.stage).maybeSingle();
+    const { data: org } = await context.supabase.from("organizations")
+      .select("custom_features").eq("id", vac.org_id).maybeSingle();
+    const setup = interviewSetup(existingCfg, (org as any)?.custom_features?.in_person_interviews === true);
+    const location = data.location?.trim() || null;
+    if (setup.mode === "in_person" && !location) throw new Error("Completá la ubicación.");
+    if (setup.multiBranch && !data.branchId) throw new Error("Elegí la sucursal.");
     const { error } = await context.supabase.from("availability_slots").insert({
       vacancy_id: data.vacancyId, org_id: vac.org_id, stage: data.stage,
       start_at: start.toISOString(), end_at: end.toISOString(),
       source: "manual", status: "open",
-      capacity: data.capacity, location: data.location, location_url: data.locationUrl ?? null,
-    } as any);
+      capacity: setup.format === "individual" ? 1 : data.capacity,
+      location: setup.mode === "in_person" ? location : null,
+      location_url: setup.mode === "in_person" ? data.locationUrl ?? null : null,
+      branch_id: setup.multiBranch ? data.branchId ?? null : null,
+    });
     if (error) {
-      if ((error as any).code === "23505") throw new Error("Ya hay un grupo cargado en ese día y horario.");
+      if ((error as any).code === "23505") throw new Error("Ya hay un horario cargado en ese día y horario.");
       throw error;
     }
-    const { data: existingCfg } = await context.supabase.from("vacancy_scheduling")
-      .select("enabled").eq("vacancy_id", data.vacancyId).eq("stage", data.stage).maybeSingle();
     if (!existingCfg) {
       await context.supabase.from("vacancy_scheduling").insert({
         vacancy_id: data.vacancyId, stage: data.stage, org_id: vac.org_id,
@@ -585,19 +653,24 @@ export const updateGroupSlot = createServerFn({ method: "POST" })
     startISO: z.string().datetime().optional(),
     durationMinutes: z.number().int().min(15).max(480).optional(),
     capacity: z.number().int().min(1).max(200),
-    location: z.string().trim().min(1).max(500),
+    location: z.string().trim().max(500),
     locationUrl: z.string().trim().url().max(1000).nullable(),
+    branchId: z.string().uuid().nullable().optional(),
   }).parse(input))
   .handler(async ({ data, context }) => {
     const { data: slot, error: readErr } = await context.supabase.from("availability_slots")
-      .select("booked_count, status, start_at, end_at").eq("id", data.slotId).maybeSingle();
+      .select("booked_count, status, start_at, end_at, branch_id").eq("id", data.slotId).maybeSingle();
     if (readErr) throw readErr;
     if (!slot) throw new Error("Grupo no encontrado");
     const s = slot as any;
     if (data.capacity < s.booked_count) throw new Error(`El cupo no puede ser menor a los ${s.booked_count} inscriptos.`);
     const patch: Record<string, unknown> = {
-      capacity: data.capacity, location: data.location, location_url: data.locationUrl,
+      capacity: data.capacity, location: data.location || null, location_url: data.locationUrl,
     };
+    if (data.branchId !== undefined) {
+      if (s.booked_count > 0 && data.branchId !== s.branch_id) throw new Error("Este grupo ya tiene inscriptos; no se puede cambiar la sucursal.");
+      patch.branch_id = data.branchId;
+    }
     // Raising capacity on a full group leaves status 'booked', which blocks new
     // bookings (the booking RPC requires status = 'open'). Reopen it so the
     // extra spots can actually be booked.
@@ -628,20 +701,24 @@ export async function inviteForInterview(
   stage: "interview_1" | "interview_2" | "interview_3",
 ) {
   const { data: app } = await supabase.from("applications")
-    .select("id, first_name, last_name, email, vacancy_id")
+    .select("id, first_name, last_name, email, vacancy_id, branch_id")
     .eq("id", applicationId).maybeSingle();
   if (!app) throw new Error("Postulante no encontrado");
   const { data: vac } = await supabase.from("vacancies")
     .select("id, title, org_id").eq("id", app.vacancy_id).maybeSingle();
   if (!vac) throw new Error("Vacante no encontrada");
   const { data: org } = await supabase.from("organizations")
-    .select("name, consultancy_name, contact_email, brand_color, logo_url, signature_html, timezone")
+    .select("name, consultancy_name, contact_email, brand_color, logo_url, signature_html, timezone, custom_features")
     .eq("id", vac.org_id).maybeSingle();
   if (!org) throw new Error("Organización no encontrada");
   const { data: cfg } = await supabase.from("vacancy_scheduling")
-    .select("recruiter_id, enabled, interviewer_email, extra_invitees")
+    .select("recruiter_id, enabled, interviewer_email, extra_invitees, mode, format, multi_branch")
     .eq("vacancy_id", vac.id).eq("stage", stage).maybeSingle();
   if (!cfg || !cfg.enabled) throw new Error(`Configurá la agenda de ${STAGE_LABELS[stage]} para esta vacante antes de invitar.`);
+  // Multisucursal: sin sucursal asignada no se envía la invitación.
+  if (missingBranch(interviewSetup(cfg, org.custom_features?.in_person_interviews === true), app.branch_id)) {
+    throw new Error(MISSING_BRANCH_MESSAGE);
+  }
   const recruiterId = cfg.recruiter_id ?? userId;
   const { data: recruiter } = await supabase.from("profiles")
     .select("id, google_refresh_token, google_email, google_connected_at, microsoft_refresh_token, microsoft_email, microsoft_connected_at, display_name")
@@ -830,6 +907,67 @@ export async function sendStageEmail(
     actor_id: userId,
     type: kind === "rejection" ? "rejection_email_sent" : "offer_email_sent",
     payload: { subject, to: app.email },
+  });
+  return { ok: true };
+}
+
+/** Mail para el nuevo ingresante con los datos del entrenamiento y un PDF opcional. */
+export async function sendTrainingEmailFor(
+  supabase: any,
+  userId: string,
+  input: { applicationId: string; subject: string; body: string; attachmentPath?: string | null; attachmentName?: string | null },
+) {
+  const { data: app } = await supabase.from("applications")
+    .select("id, first_name, email, stage, org_id").eq("id", input.applicationId).maybeSingle();
+  if (!app?.email) throw new Error("Postulante sin email");
+  if (app.stage !== "hired") throw new Error('El postulante tiene que estar en "Contratado".');
+  const { data: org } = await supabase.from("organizations")
+    .select("name, consultancy_name, contact_email, brand_color, logo_url, signature_html")
+    .eq("id", app.org_id).maybeSingle();
+  if (!org) throw new Error("Organización no encontrada");
+
+  let downloadUrl: string | null = null;
+  if (input.attachmentPath) {
+    // El archivo tiene que ser de este postulante y de esta cuenta.
+    if (!input.attachmentPath.startsWith(`${app.org_id}/${app.id}/`) || !/\.pdf$/i.test(input.attachmentPath)) {
+      throw new Error("El archivo adjunto no es válido.");
+    }
+    const { data: signed, error } = await supabase.storage.from("training-docs")
+      .createSignedUrl(input.attachmentPath, 60 * 60 * 24 * 60);
+    if (error || !signed?.signedUrl) throw new Error("No se pudo preparar el PDF. Volvé a cargarlo.");
+    downloadUrl = signed.signedUrl;
+  }
+
+  const { data: sender } = await supabase.from("profiles")
+    .select("id, google_refresh_token, google_email, google_connected_at, microsoft_refresh_token, microsoft_email, microsoft_connected_at, display_name")
+    .eq("id", userId).maybeSingle();
+  const { pickProvider, providerAccessToken, sendUserMail } = await import("@/lib/mail-provider.server");
+  const provider = sender ? pickProvider(sender) : null;
+  if (!sender || !provider) throw new Error("Conectá Gmail u Outlook en Integraciones para enviar mails.");
+
+  const color = org.brand_color || "#0F766E";
+  const { brandShellHtml } = await import("@/lib/email-templates");
+  const button = downloadUrl
+    ? `<p style="margin:24px 0 8px"><a href="${downloadUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" style="display:inline-block;background:${color};color:#fff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px">Descargar ${escapeHtmlMultiline(input.attachmentName || "material de entrenamiento")} (PDF)</a></p><p style="font-size:12px;color:#666">El link está disponible durante 60 días.</p>`
+    : "";
+  const html = brandShellHtml({
+    consultancyName: org.consultancy_name || org.name,
+    contactEmail: org.contact_email,
+    brandColor: color,
+    logoUrl: await signedLogoUrl(supabase, org.logo_url),
+    signatureHtml: org.signature_html,
+  }, `<div style="font-size:15px;line-height:1.7;color:#111">${escapeHtmlMultiline(input.body)}</div>${button}`);
+
+  await sendUserMail({
+    profile: sender, provider,
+    accessToken: await providerAccessToken(sender, provider),
+    fromName: org.consultancy_name || org.name,
+    to: app.email, subject: input.subject, html,
+    replyTo: org.contact_email || undefined,
+  });
+  await supabase.from("application_events").insert({
+    application_id: app.id, actor_id: userId, type: "training_email_sent",
+    payload: { subject: input.subject, to: app.email, attachment: input.attachmentName ?? null },
   });
   return { ok: true };
 }

@@ -24,8 +24,12 @@ import { useT } from "@/lib/i18n";
 import {
   getVacancyScheduling, saveVacancyScheduling, regenerateSlots,
   setSlotStatus, addManualSlot, checkSchedulingOverlaps,
-  addGroupSlot, deleteGroupSlot, updateGroupSlot,
+  addGroupSlot, deleteGroupSlot, updateGroupSlot, saveSchedulingMode,
 } from "@/lib/scheduling.functions";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { InterviewSetup } from "@/lib/freddo-rules";
+
+type Branch = { id: string; name: string; address: string | null; location_url: string | null };
 
 
 const WEEKDAYS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
@@ -268,10 +272,28 @@ function StageScheduling({ vacancyId, stage }: { vacancyId: string; stage: Stage
   }
 
   if (isLoading) return <div className="p-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
-  if ((data as any)?.inPerson) return <InPersonGroups vacancyId={vacancyId} stage={stage} data={data} />;
+  const refreshAll = () => {
+    qc.invalidateQueries({ queryKey: ["vac-sched", vacancyId, stage] });
+    qc.invalidateQueries({ queryKey: ["org-branches"] });
+  };
+  const modeCard = data?.canConfigureMode
+    ? <ModeCard vacancyId={vacancyId} stage={stage} setup={data.setup} onSaved={refreshAll} />
+    : null;
+  if (data?.inPerson) {
+    return (
+      <div className="space-y-6">
+        {modeCard && <div className="p-1 pb-0">{modeCard}</div>}
+        {data.setup.multiBranch && data.orgId && (
+          <div className="p-1 pb-0"><BranchManager orgId={data.orgId} branches={data.branches as Branch[]} onChanged={refreshAll} /></div>
+        )}
+        <InPersonGroups vacancyId={vacancyId} stage={stage} data={data} />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 p-1">
+      {modeCard}
       <div data-tour="sched-general" className="rounded-xl border bg-card p-5 space-y-4">
         <h3 className="font-semibold">{t("Configuración general")}</h3>
         <div className="grid sm:grid-cols-2 gap-4">
@@ -491,8 +513,139 @@ function StageScheduling({ vacancyId, stage }: { vacancyId: string; stage: Stage
   );
 }
 
+function ModeCard({ vacancyId, stage, setup, onSaved }: { vacancyId: string; stage: StageId; setup: InterviewSetup; onSaved: () => void }) {
+  const t = useT();
+  const saveMode = useServerFn(saveSchedulingMode);
+  const [saving, setSaving] = useState(false);
+  async function change(patch: Partial<InterviewSetup>) {
+    const next = { ...setup, ...patch };
+    setSaving(true);
+    try {
+      await saveMode({ data: { vacancyId, stage, mode: next.mode, format: next.format, multiBranch: next.multiBranch } });
+      toast.success(t("Modalidad de la entrevista actualizada"));
+      onSaved();
+    } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
+  }
+  return (
+    <div className="rounded-xl border bg-card p-5 space-y-3">
+      <div className="flex items-center gap-2">
+        <h3 className="font-semibold">{t("Tipo de entrevista")}</h3>
+        {saving && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div>
+          <Label htmlFor={`mode-${stage}`}>{t("Modalidad")}</Label>
+          <Select value={setup.mode} disabled={saving} onValueChange={v => change({ mode: v as InterviewSetup["mode"] })}>
+            <SelectTrigger id={`mode-${stage}`}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="in_person">{t("Presencial")}</SelectItem>
+              <SelectItem value="virtual">{t("Virtual")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label htmlFor={`format-${stage}`}>{t("Formato")}</Label>
+          <Select value={setup.format} disabled={saving} onValueChange={v => change({ format: v as InterviewSetup["format"] })}>
+            <SelectTrigger id={`format-${stage}`}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="group">{t("Grupal")}</SelectItem>
+              <SelectItem value="individual">{t("Individual")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {setup.mode === "in_person" && (
+          <div>
+            <Label htmlFor={`multi-${stage}`}>{t("Multisucursal")}</Label>
+            <Select value={setup.multiBranch ? "yes" : "no"} disabled={saving} onValueChange={v => change({ multiBranch: v === "yes" })}>
+              <SelectTrigger id={`multi-${stage}`}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="no">{t("No")}</SelectItem>
+                <SelectItem value="yes">{t("Sí")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+      {setup.multiBranch && (
+        <p className="text-xs text-muted-foreground">{t("Con multisucursal, cada postulante tiene que tener una sucursal asignada en su ficha antes de recibir la invitación, y solo ve los horarios de su sucursal.")}</p>
+      )}
+    </div>
+  );
+}
+
+function BranchManager({ orgId, branches, onChanged }: { orgId: string; branches: Branch[]; onChanged: () => void }) {
+  const t = useT();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [url, setUrl] = useState("");
+  const [saving, setSaving] = useState(false);
+  function reset() { setEditingId(null); setName(""); setAddress(""); setUrl(""); }
+  async function onSave() {
+    if (name.trim().length < 2) { toast.error(t("Completá el nombre de la sucursal.")); return; }
+    setSaving(true);
+    try {
+      const row = { name: name.trim(), address: address.trim() || null, location_url: url.trim() || null };
+      const { error } = editingId
+        ? await supabase.from("org_branches").update(row).eq("id", editingId)
+        : await supabase.from("org_branches").insert({ ...row, org_id: orgId });
+      if (error) throw new Error(error.code === "23505" ? t("Ya existe una sucursal con ese nombre.") : error.message);
+      toast.success(editingId ? t("Sucursal actualizada") : t("Sucursal agregada"));
+      reset();
+      onChanged();
+    } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
+  }
+  async function onDelete(b: Branch) {
+    if (!window.confirm(t("¿Eliminar la sucursal {name}? Los postulantes y horarios asignados quedan sin sucursal.", { name: b.name }))) return;
+    const { error } = await supabase.from("org_branches").delete().eq("id", b.id);
+    if (error) { toast.error(error.message); return; }
+    if (editingId === b.id) reset();
+    onChanged();
+  }
+  return (
+    <div className="rounded-xl border bg-card p-5 space-y-3">
+      <div>
+        <h3 className="font-semibold">{t("Sucursales ({n})", { n: branches.length })}</h3>
+        <p className="text-xs text-muted-foreground">{t("La lista es de toda la cuenta: se usa en todas las vacantes y en la ficha de cada postulante.")}</p>
+      </div>
+      {branches.length > 0 && (
+        <div className="divide-y rounded-lg border">
+          {branches.map(b => (
+            <div key={b.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-sm">
+              <div className="min-w-0">
+                <div className="truncate font-medium">{b.name}</div>
+                <div className="truncate text-xs text-muted-foreground">{b.address || "—"}</div>
+              </div>
+              <div className="flex shrink-0 gap-1">
+                <Button size="icon" variant="ghost" aria-label={t("Editar sucursal")} onClick={() => { setEditingId(b.id); setName(b.name); setAddress(b.address ?? ""); setUrl(b.location_url ?? ""); }}><Pencil className="h-4 w-4" /></Button>
+                <Button size="icon" variant="ghost" aria-label={t("Eliminar sucursal")} onClick={() => onDelete(b)}><Trash2 className="h-4 w-4" /></Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div><Label htmlFor="branch-name">{t("Nombre de la sucursal")}</Label><Input id="branch-name" maxLength={120} value={name} onChange={e => setName(e.target.value)} placeholder={t("Ej.: Recoleta")} /></div>
+        <div><Label htmlFor="branch-address">{t("Dirección")}</Label><Input id="branch-address" maxLength={300} value={address} onChange={e => setAddress(e.target.value)} /></div>
+        <div><Label htmlFor="branch-url">{t("Link de Google Maps (opcional)")}</Label><Input id="branch-url" type="url" maxLength={1000} value={url} onChange={e => setUrl(e.target.value)} /></div>
+      </div>
+      <div className="flex gap-2">
+        <Button variant="outline" onClick={onSave} disabled={saving}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : editingId ? t("Guardar sucursal") : <><Plus className="mr-1 h-4 w-4" />{t("Agregar sucursal")}</>}</Button>
+        {editingId && <Button variant="ghost" onClick={reset}>{t("Cancelar")}</Button>}
+      </div>
+    </div>
+  );
+}
+
 function InPersonGroups({ vacancyId, stage, data }: { vacancyId: string; stage: StageId; data: any }) {
   const t = useT();
+  const setup = data.setup as InterviewSetup;
+  const branches = (data.branches ?? []) as Branch[];
+  const pastSlots = (data.pastSlots ?? []) as any[];
+  const isGroup = setup.format === "group";
+  const isInPerson = setup.mode === "in_person";
+  const branchName = (id: string | null) => branches.find(b => b.id === id)?.name ?? null;
+  const [branchId, setBranchId] = useState("");
   const qc = useQueryClient();
   const add = useServerFn(addGroupSlot);
   const del = useServerFn(deleteGroupSlot);
@@ -536,14 +689,17 @@ function InPersonGroups({ vacancyId, stage, data }: { vacancyId: string; stage: 
   }
 
   async function onAdd() {
-    if (!date || !time || !location.trim()) { toast.error(t("Completá día, horario y ubicación.")); return; }
+    if (!date || !time || (isInPerson && !location.trim())) { toast.error(isInPerson ? t("Completá día, horario y ubicación.") : t("Completá día y horario.")); return; }
+    if (setup.multiBranch && !branchId) { toast.error(t("Elegí la sucursal.")); return; }
     setSaving(true);
     try {
       await add({ data: {
         vacancyId, stage, startISO: new Date(`${date}T${time}:00`).toISOString(),
-        durationMinutes: duration, capacity, location: location.trim(), locationUrl: locationUrl.trim() || null,
+        durationMinutes: duration, capacity: isGroup ? capacity : 1,
+        location: isInPerson ? location.trim() : null, locationUrl: isInPerson ? locationUrl.trim() || null : null,
+        branchId: setup.multiBranch ? branchId : null,
       } });
-      toast.success(t("Grupo creado"));
+      toast.success(isGroup ? t("Grupo creado") : t("Horario creado"));
       setTime("");
       refresh();
     } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
@@ -554,8 +710,14 @@ function InPersonGroups({ vacancyId, stage, data }: { vacancyId: string; stage: 
     <div className="space-y-6 p-1">
       <div className="rounded-xl border bg-card p-5 space-y-4">
         <div>
-          <h3 className="font-semibold">{t("Grupos de entrevistas presenciales")}</h3>
-          <p className="text-xs text-muted-foreground">{t("Definí día, horario, cupo y lugar. Al invitar, el postulante recibe un link y elige un grupo con lugar disponible.")}</p>
+          <h3 className="font-semibold">{isGroup
+            ? (isInPerson ? t("Grupos de entrevistas presenciales") : t("Grupos de entrevistas virtuales"))
+            : t("Horarios de entrevistas presenciales individuales")}</h3>
+          <p className="text-xs text-muted-foreground">{isGroup
+            ? (isInPerson
+              ? t("Definí día, horario, cupo y lugar. Al invitar, el postulante recibe un link y elige un grupo con lugar disponible.")
+              : t("Definí día, horario y cupo. Todos los inscriptos de un grupo comparten la misma videollamada."))
+            : t("Definí día, horario y lugar de cada entrevista. Cada horario lo puede reservar un solo postulante.")}</p>
         </div>
         <div>
           <Label>{t("Instrucciones para el postulante (opcional)")}</Label>
@@ -575,16 +737,31 @@ function InPersonGroups({ vacancyId, stage, data }: { vacancyId: string; stage: 
           <div><Label>{t("Día")}</Label><Input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
           <div><Label>{t("Horario")}</Label><Input type="time" value={time} onChange={e => setTime(e.target.value)} /></div>
           <div><Label>{t("Duración (minutos)")}</Label><Input type="number" min={15} max={480} value={duration} onChange={e => setDuration(Number(e.target.value))} /></div>
-          <div><Label>{t("Cupo")}</Label><Input type="number" min={1} max={200} value={capacity} onChange={e => setCapacity(Number(e.target.value))} /></div>
-          <div className="sm:col-span-2"><Label>{t("Ubicación")}</Label><Input placeholder={t("Ej.: Local Freddo, Av. Santa Fe 1234, CABA")} value={location} onChange={e => setLocation(e.target.value)} /></div>
-          <div className="sm:col-span-2"><Label>{t("Link de Google Maps (opcional)")}</Label><Input type="url" placeholder="https://maps.app.goo.gl/..." value={locationUrl} onChange={e => setLocationUrl(e.target.value)} /></div>
+          {isGroup && <div><Label>{t("Cupo")}</Label><Input type="number" min={1} max={200} value={capacity} onChange={e => setCapacity(Number(e.target.value))} /></div>}
+          {setup.multiBranch && (
+            <div className="sm:col-span-2 lg:col-span-4">
+              <Label htmlFor={`slot-branch-${stage}`}>{t("Sucursal")}</Label>
+              <Select value={branchId} onValueChange={v => {
+                setBranchId(v);
+                const b = branches.find(x => x.id === v);
+                if (b) { setLocation([b.name, b.address].filter(Boolean).join(" — ")); setLocationUrl(b.location_url ?? ""); }
+              }}>
+                <SelectTrigger id={`slot-branch-${stage}`}><SelectValue placeholder={branches.length ? t("Seleccioná la sucursal…") : t("Primero cargá las sucursales arriba")} /></SelectTrigger>
+                <SelectContent>{branches.map(b => <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          )}
+          {isInPerson && <>
+            <div className="sm:col-span-2"><Label>{t("Ubicación")}</Label><Input placeholder={t("Ej.: Local Freddo, Av. Santa Fe 1234, CABA")} value={location} onChange={e => setLocation(e.target.value)} /></div>
+            <div className="sm:col-span-2"><Label>{t("Link de Google Maps (opcional)")}</Label><Input type="url" placeholder="https://maps.app.goo.gl/..." value={locationUrl} onChange={e => setLocationUrl(e.target.value)} /></div>
+          </>}
         </div>
-        <Button onClick={onAdd} disabled={saving}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Plus className="h-4 w-4 mr-1" />{t("Crear grupo")}</>}</Button>
+        <Button onClick={onAdd} disabled={saving}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Plus className="h-4 w-4 mr-1" />{isGroup ? t("Crear grupo") : t("Crear horario")}</>}</Button>
       </div>
 
       <div className="rounded-xl border bg-card p-5">
-        <h3 className="font-semibold mb-3">{t("Próximos grupos ({n})", { n: slots.length })}</h3>
-        {slots.length === 0 ? <p className="text-sm text-muted-foreground">{t("Todavía no hay grupos cargados.")}</p> : (
+        <h3 className="font-semibold mb-3">{isGroup ? t("Próximos grupos ({n})", { n: slots.length }) : t("Próximos horarios ({n})", { n: slots.length })}</h3>
+        {slots.length === 0 ? <p className="text-sm text-muted-foreground">{isGroup ? t("Todavía no hay grupos cargados.") : t("Todavía no hay horarios cargados.")}</p> : (
           <div className="divide-y rounded-lg border">
             {slots.map(s => {
               const full = s.booked_count >= s.capacity;
@@ -594,8 +771,9 @@ function InPersonGroups({ vacancyId, stage, data }: { vacancyId: string; stage: 
                   <button type="button" className="min-w-0 text-left hover:opacity-80" onClick={() => setOpenSlot(s)}>
                     <div className="font-medium underline-offset-2 hover:underline">{new Intl.DateTimeFormat("es-AR", { dateStyle: "full", timeStyle: "short" }).format(new Date(s.start_at))}</div>
                     <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                      <MapPin className="h-3 w-3" />
-                      {s.location || "—"}
+                      {isInPerson && <><MapPin className="h-3 w-3" />{s.location || "—"}</>}
+                      {!isInPerson && t("Videollamada")}
+                      {branchName(s.branch_id) && <span className="ml-1 rounded-full bg-accent px-2 py-0.5 text-[11px] text-accent-foreground">{branchName(s.branch_id)}</span>}
                       <span className="ml-2 text-primary">{t("Ver inscriptos")}</span>
                     </div>
                   </button>
@@ -622,16 +800,40 @@ function InPersonGroups({ vacancyId, stage, data }: { vacancyId: string; stage: 
           </div>
         )}
       </div>
+      <div className="rounded-xl border bg-card p-5">
+        <h3 className="font-semibold">{t("Historial de entrevistas realizadas ({n})", { n: pastSlots.length })}</h3>
+        <p className="mb-3 text-xs text-muted-foreground">{t("Entrevistas que ya pasaron, con los postulantes que estaban inscriptos.")}</p>
+        {pastSlots.length === 0 ? <p className="text-sm text-muted-foreground">{t("Todavía no hay entrevistas realizadas.")}</p> : (
+          <div className="max-h-96 divide-y overflow-y-auto rounded-lg border">
+            {pastSlots.map(s => (
+              <button key={s.id} type="button" onClick={() => setOpenSlot(s)}
+                className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left text-sm hover:bg-accent/40">
+                <div className="min-w-0">
+                  <div className="font-medium">{new Intl.DateTimeFormat("es-AR", { dateStyle: "full", timeStyle: "short" }).format(new Date(s.start_at))}</div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {[branchName(s.branch_id), s.location].filter(Boolean).join(" · ") || t("Videollamada")}
+                    <span className="ml-2 text-primary">{t("Ver inscriptos")}</span>
+                  </div>
+                </div>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-xs"><Users className="h-3 w-3" />{s.booked_count}/{s.capacity}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       <GroupAttendeesDialog slot={openSlot} onClose={() => setOpenSlot(null)} />
-      <EditGroupDialog slot={editSlot} onClose={() => setEditSlot(null)} onSaved={refresh} />
+      <EditGroupDialog slot={editSlot} setup={setup} branches={branches} onClose={() => setEditSlot(null)} onSaved={refresh} />
     </div>
   );
 }
 
 function pad(n: number) { return String(n).padStart(2, "0"); }
 
-function EditGroupDialog({ slot, onClose, onSaved }: { slot: any | null; onClose: () => void; onSaved: () => void }) {
+function EditGroupDialog({ slot, setup, branches, onClose, onSaved }: { slot: any | null; setup: InterviewSetup; branches: Branch[]; onClose: () => void; onSaved: () => void }) {
   const t = useT();
+  const isGroup = setup.format === "group";
+  const isInPerson = setup.mode === "in_person";
+  const [branchId, setBranchId] = useState("");
   const update = useServerFn(updateGroupSlot);
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
@@ -649,19 +851,23 @@ function EditGroupDialog({ slot, onClose, onSaved }: { slot: any | null; onClose
     setCapacity(slot.capacity);
     setLocation(slot.location ?? "");
     setLocationUrl(slot.location_url ?? "");
+    setBranchId(slot.branch_id ?? "");
   }, [slot]);
   const locked = (slot?.booked_count ?? 0) > 0;
   async function onSave() {
-    if (!location.trim()) { toast.error(t("Completá la ubicación.")); return; }
+    if (isInPerson && !location.trim()) { toast.error(t("Completá la ubicación.")); return; }
+    if (setup.multiBranch && !locked && !branchId) { toast.error(t("Elegí la sucursal.")); return; }
     setSaving(true);
     try {
       await update({ data: {
         slotId: slot.id,
         startISO: new Date(`${date}T${time}:00`).toISOString(),
         durationMinutes: duration,
-        capacity, location: location.trim(), locationUrl: locationUrl.trim() || null,
+        capacity: isGroup ? capacity : Math.max(1, slot.booked_count ?? 1),
+        location: location.trim(), locationUrl: locationUrl.trim() || null,
+        ...(setup.multiBranch && !locked ? { branchId } : {}),
       } });
-      toast.success(t("Grupo actualizado"));
+      toast.success(isGroup ? t("Grupo actualizado") : t("Horario actualizado"));
       onSaved();
       onClose();
     } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
@@ -670,16 +876,27 @@ function EditGroupDialog({ slot, onClose, onSaved }: { slot: any | null; onClose
     <Dialog open={!!slot} onOpenChange={o => { if (!o) onClose(); }}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{t("Editar grupo")}</DialogTitle>
+          <DialogTitle>{isGroup ? t("Editar grupo") : t("Editar horario")}</DialogTitle>
           {locked && <DialogDescription>{t("Este grupo ya tiene inscriptos: el día y horario no se pueden cambiar. Los cambios aplican a nuevas reservas.")}</DialogDescription>}
         </DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">
           <div><Label>{t("Día")}</Label><Input type="date" disabled={locked} value={date} onChange={e => setDate(e.target.value)} /></div>
           <div><Label>{t("Horario")}</Label><Input type="time" disabled={locked} value={time} onChange={e => setTime(e.target.value)} /></div>
           <div><Label>{t("Duración (minutos)")}</Label><Input type="number" min={15} max={480} disabled={locked} value={duration} onChange={e => setDuration(Number(e.target.value))} /></div>
-          <div><Label>{t("Cupo")}</Label><Input type="number" min={Math.max(1, slot?.booked_count ?? 1)} max={200} value={capacity} onChange={e => setCapacity(Number(e.target.value))} /></div>
-          <div className="sm:col-span-2"><Label>{t("Ubicación y aclaraciones")}</Label><Textarea rows={3} maxLength={500} value={location} onChange={e => setLocation(e.target.value)} /></div>
-          <div className="sm:col-span-2"><Label>{t("Link de Google Maps (opcional)")}</Label><Input type="url" value={locationUrl} onChange={e => setLocationUrl(e.target.value)} /></div>
+          {isGroup && <div><Label>{t("Cupo")}</Label><Input type="number" min={Math.max(1, slot?.booked_count ?? 1)} max={200} value={capacity} onChange={e => setCapacity(Number(e.target.value))} /></div>}
+          {setup.multiBranch && (
+            <div className="sm:col-span-2">
+              <Label htmlFor="edit-slot-branch">{t("Sucursal")}</Label>
+              <Select value={branchId} disabled={locked} onValueChange={setBranchId}>
+                <SelectTrigger id="edit-slot-branch"><SelectValue placeholder={t("Seleccioná la sucursal…")} /></SelectTrigger>
+                <SelectContent>{branches.map(b => <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          )}
+          {isInPerson && <>
+            <div className="sm:col-span-2"><Label>{t("Ubicación y aclaraciones")}</Label><Textarea rows={3} maxLength={500} value={location} onChange={e => setLocation(e.target.value)} /></div>
+            <div className="sm:col-span-2"><Label>{t("Link de Google Maps (opcional)")}</Label><Input type="url" value={locationUrl} onChange={e => setLocationUrl(e.target.value)} /></div>
+          </>}
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>{t("Cancelar")}</Button>

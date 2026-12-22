@@ -5,10 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { analyzeApplication, aiInterviewQuestions, aiDraftEmail, aiAnalyzeInterview } from "@/lib/ai.functions";
-import { getSignedCvUrl, markApplicationRead, moveApplicationStage, updateApplicationNotes } from "@/lib/recruiting.functions";
+import { getSignedCvUrl, markApplicationRead, moveApplicationStage, updateApplicationNotes, setApplicationCategory, setApplicationBranch, sendTrainingEmail } from "@/lib/recruiting.functions";
+import { CANDIDATE_CATEGORIES, STANDBY_LABEL, MISSING_BRANCH_MESSAGE, interviewSetup, isFreddoOrg, missingBranch } from "@/lib/freddo-rules";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { generateCandidateReport } from "@/lib/candidate-report";
 import { normalizeLinkedin } from "@/lib/linkedin";
-import { ArrowLeft, Sparkles, Loader2, FileText, Mail, MessageSquare, AlertTriangle, CheckCircle2, FileDown } from "lucide-react";
+import { ArrowLeft, Sparkles, Loader2, FileText, Mail, MessageSquare, AlertTriangle, CheckCircle2, FileDown, Send } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -19,10 +22,13 @@ import { useT } from "@/lib/i18n";
 import { applicationAge, birthDateFieldId } from "@/lib/age";
 
 const STAGES = ["received", "read", "interview_1", "interview_2", "interview_3", "hired", "rejected"];
+// "Stand by" existe solo en las cuentas tipo Freddo.
+const STAGES_WITH_STANDBY = ["received", "read", "interview_1", "interview_2", "interview_3", "standby", "hired", "rejected"];
+const TRAINING_PDF_MAX_BYTES = 20 * 1024 * 1024;
 
 const STAGE_LABEL: Record<string, string> = {
   received: "Recibidos", read: "Leídos", interview_1: "Entrevista 1", interview_2: "Entrevista 2",
-  interview_3: "Entrevista 3", hired: "Contratado", rejected: "No avanza",
+  interview_3: "Entrevista 3", standby: STANDBY_LABEL, hired: "Contratado", rejected: "No avanza",
 };
 const EMAIL_KIND_LABEL: Record<string, string> = {
   rejection: "no avanza", interview_invite: "invitación a entrevista",
@@ -38,6 +44,9 @@ function eventLabel(e: any, tr: (s: string, vars?: any) => string): string {
   if (t === "rejection_email_failed") return tr('No se pudo enviar el email de "No avanza"');
   if (t === "auto_reject") return p.reason ? tr("Movido a No avanza automáticamente ({reason})", { reason: p.reason }) : tr("Movido a No avanza automáticamente");
 
+  if (t === "category_set") return p.category ? tr("Categoría {c} asignada", { c: p.category }) : tr("Categoría quitada");
+  if (t === "branch_set") return p.branch ? tr("Sucursal asignada: {name}", { name: p.branch }) : tr("Sucursal quitada");
+  if (t === "training_email_sent") return tr("Mail de entrenamiento enviado");
   if (t === "offer_email_sent") return tr("Email de oferta enviado");
   if (t === "interview_invite_sent") return tr("Invitación a entrevista enviada");
   if (t === "interview_scheduled") return tr("Entrevista agendada");
@@ -46,7 +55,7 @@ function eventLabel(e: any, tr: (s: string, vars?: any) => string): string {
   return t || tr("Evento");
 }
 function eventColor(t: string): string {
-  if (t === "email_sent" || t === "interview_invite_sent" || t === "rejection_email_sent" || t === "offer_email_sent") return "bg-sky-500";
+  if (t === "email_sent" || t === "interview_invite_sent" || t === "rejection_email_sent" || t === "offer_email_sent" || t === "training_email_sent") return "bg-sky-500";
   if (t === "stage_change") return "bg-primary";
   if (t === "interview_scheduled") return "bg-indigo-500";
   if (t === "manual_created") return "bg-emerald-500";
@@ -94,18 +103,43 @@ function CandidateDetail() {
     refetchInterval: (q: any) => (q.state.data?.ai_status === "running" || q.state.data?.ai_status === "pending" ? 3000 : false),
   });
 
-  const { data: orgCfg } = useQuery<{ sensitiveFields: any[] }>({
+  const { data: orgCfg } = useQuery<{ sensitiveFields: any[]; isFreddo: boolean; orgInPerson: boolean }>({
     queryKey: ["org-candidate-cfg", app?.org_id],
     enabled: !!app?.org_id,
     queryFn: async () => {
-      const { data } = await supabase.from("organizations").select("sensitive_fields, custom_features").eq("id", app.org_id).maybeSingle();
+      const { data } = await supabase.from("organizations").select("name, sensitive_fields, custom_features").eq("id", app.org_id).maybeSingle();
       return {
         sensitiveFields: (((data as any)?.sensitive_fields ?? []) as any[]),
+        isFreddo: isFreddoOrg(data as any),
+        orgInPerson: (data as any)?.custom_features?.in_person_interviews === true,
       };
     },
   });
   const orgSensFields = orgCfg?.sensitiveFields;
-  const stageOptions = STAGES;
+  const isFreddo = orgCfg?.isFreddo === true;
+  const stageOptions = isFreddo ? STAGES_WITH_STANDBY : STAGES;
+  const setCategoryFn = useServerFn(setApplicationCategory);
+  const setBranchFn = useServerFn(setApplicationBranch);
+  const { data: branches } = useQuery({
+    queryKey: ["org-branches", app?.org_id],
+    enabled: isFreddo && !!app?.org_id,
+    queryFn: async () => {
+      const { data } = await supabase.from("org_branches").select("id, name").eq("org_id", app.org_id).order("name");
+      return data ?? [];
+    },
+  });
+  const inInterview = typeof app?.stage === "string" && app.stage.startsWith("interview_");
+  // ¿La agenda de la etapa actual exige sucursal y este postulante todavía no tiene?
+  const { data: branchMissing } = useQuery({
+    queryKey: ["candidate-branch-check", app?.id, app?.stage, app?.branch_id, orgCfg?.orgInPerson],
+    enabled: !!app && !!orgCfg && inInterview,
+    queryFn: async () => {
+      const { data } = await supabase.from("vacancy_scheduling").select("mode, format, multi_branch")
+        .eq("vacancy_id", app.vacancy.id).eq("stage", app.stage).maybeSingle();
+      return missingBranch(interviewSetup(data, orgCfg?.orgInPerson === true), app.branch_id);
+    },
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const [analyzing, setAnalyzing] = useState(false);
   const [emailKind, setEmailKind] = useState<"rejection" | "interview_invite" | "followup">("interview_invite");
@@ -151,7 +185,32 @@ function CandidateDetail() {
     const res: any = await move({ data: { id, stage: stage as any } });
     qc.invalidateQueries({ queryKey: ["candidate", id] });
     toast.success(t("Etapa actualizada"));
-    if (res?.inviteWarning) toast.warning(res.inviteWarning);
+    if (res?.inviteWarning === MISSING_BRANCH_MESSAGE) toast.error(t(res.inviteWarning), { duration: 10000 });
+    else if (res?.inviteWarning) toast.warning(res.inviteWarning);
+  }
+  async function setCategory(value: string) {
+    setSavingProfile(true);
+    try {
+      const res: any = await setCategoryFn({ data: { id, category: value === "none" ? null : value as any } });
+      await qc.invalidateQueries({ queryKey: ["candidate", id] });
+      qc.invalidateQueries({ queryKey: ["vacancy-apps", app.vacancy?.id] });
+      if (value === "none") toast.success(t("Categoría quitada"));
+      else if (res.stage === "standby") toast.success(t("Categoría {c}: el postulante pasó a {stage}", { c: value, stage: STANDBY_LABEL }));
+      else if (res.rejection === "scheduled") toast.success(t('Categoría C: pasó a "No avanza". El email sale en 72 hs, de lunes a viernes de 10 a 17 hs'));
+      else if (res.rejection === "disabled") toast.success(t('Categoría C: pasó a "No avanza" sin enviar email'));
+      else toast.success(t('Categoría C: el postulante pasó a "No avanza"'));
+      if (res.warning) toast.warning(res.warning);
+    } catch (e: any) { toast.error(e?.message ?? t("No se pudo guardar la categoría")); } finally { setSavingProfile(false); }
+  }
+  async function setBranch(value: string) {
+    setSavingProfile(true);
+    try {
+      const res: any = await setBranchFn({ data: { id, branchId: value === "none" ? null : value } });
+      await qc.invalidateQueries({ queryKey: ["candidate", id] });
+      qc.invalidateQueries({ queryKey: ["vacancy-apps", app.vacancy?.id] });
+      toast.success(res.invited ? t("Sucursal asignada. Se envió la invitación a la entrevista.") : t("Sucursal actualizada"));
+      if (res.inviteWarning) toast.warning(res.inviteWarning);
+    } catch (e: any) { toast.error(e?.message ?? t("No se pudo guardar la sucursal")); } finally { setSavingProfile(false); }
   }
 
   async function persistNotes() {
@@ -276,6 +335,10 @@ function CandidateDetail() {
               <p className="text-sm text-muted-foreground">{t('Todavía sin análisis. Hacé clic en "Analizar ahora".')}</p>
             )}
           </div>
+
+          {isFreddo && app.stage === "hired" && (
+            <TrainingEmailCard app={app} onSent={() => qc.invalidateQueries({ queryKey: ["candidate", id] })} />
+          )}
 
           <Tabs defaultValue="screening">
             <TabsList>
@@ -426,6 +489,38 @@ function CandidateDetail() {
               <SelectContent>{stageOptions.map(s => <SelectItem key={s} value={s}>{t(STAGE_LABEL[s])}</SelectItem>)}</SelectContent>
             </Select>
           </div>
+          {isFreddo && (
+            <div className="space-y-3 rounded-2xl border border-border bg-card p-4">
+              <div>
+                <Label htmlFor="candidate-category" className="mb-2 block text-xs font-semibold uppercase text-muted-foreground">{t("Categoría")}</Label>
+                <Select value={app.category ?? "none"} onValueChange={setCategory} disabled={savingProfile}>
+                  <SelectTrigger id="candidate-category"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">{t("Sin categoría")}</SelectItem>
+                    {CANDIDATE_CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <p className="mt-1 text-xs text-muted-foreground">{t('A, A-, B+, B y B- llevan al postulante a "{stage}". La categoría C lo pasa a "No avanza".', { stage: STANDBY_LABEL })}</p>
+              </div>
+              <div>
+                <Label htmlFor="candidate-branch" className="mb-2 block text-xs font-semibold uppercase text-muted-foreground">{t("Sucursal asignada")}</Label>
+                <Select value={app.branch_id ?? "none"} onValueChange={setBranch} disabled={savingProfile}>
+                  <SelectTrigger id="candidate-branch"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">{t("Sin sucursal")}</SelectItem>
+                    {(branches ?? []).map(b => <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                {!branches?.length && <p className="mt-1 text-xs text-muted-foreground">{t("Las sucursales se cargan en la Agenda de la vacante, activando Multisucursal.")}</p>}
+              </div>
+              {branchMissing && (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm font-medium text-destructive">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{t("Falta seleccionar sucursal")}. {t("La invitación a la entrevista no se envía hasta que elijas una.")}</span>
+                </div>
+              )}
+            </div>
+          )}
           <div className="rounded-2xl border border-border bg-card p-4">
             <h4 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">{t("Notas y observaciones")}</h4>
             <Textarea
@@ -461,6 +556,61 @@ function CandidateDetail() {
           </div>
         </aside>
       </div>
+    </div>
+  );
+}
+
+function TrainingEmailCard({ app, onSent }: { app: any; onSent: () => void }) {
+  const t = useT();
+  const send = useServerFn(sendTrainingEmail);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [subject, setSubject] = useState(`Información sobre tu entrenamiento — ${app.vacancy?.title ?? ""}`);
+  const [body, setBody] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [sending, setSending] = useState(false);
+
+  function pickFile(f: File | null) {
+    if (f && f.type !== "application/pdf" && !/\.pdf$/i.test(f.name)) { toast.error(t("El archivo tiene que ser un PDF.")); f = null; }
+    if (f && f.size > TRAINING_PDF_MAX_BYTES) { toast.error(t("El PDF supera los 20 MB.")); f = null; }
+    if (!f && fileRef.current) fileRef.current.value = "";
+    setFile(f);
+  }
+  async function onSend() {
+    if (subject.trim().length < 3 || body.trim().length < 3) { toast.error(t("Completá el asunto y el mensaje.")); return; }
+    setSending(true);
+    try {
+      let attachmentPath: string | null = null;
+      if (file) {
+        const safe = file.name.replace(/\.pdf$/i, "").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 80) || "entrenamiento";
+        attachmentPath = `${app.org_id}/${app.id}/${Date.now()}-${safe}.pdf`;
+        const { error } = await supabase.storage.from("training-docs").upload(attachmentPath, file, { contentType: "application/pdf" });
+        if (error) throw new Error(t("No se pudo cargar el PDF. Revisá que sea un PDF de hasta 20 MB."));
+      }
+      await send({ data: { applicationId: app.id, subject: subject.trim(), body: body.trim(), attachmentPath, attachmentName: file?.name ?? null } });
+      toast.success(t("Mail de entrenamiento enviado a {email}", { email: app.email }));
+      setBody("");
+      pickFile(null);
+      onSent();
+    } catch (e: any) { toast.error(e?.message ?? t("No se pudo enviar el mail")); } finally { setSending(false); }
+  }
+  return (
+    <div className="space-y-3 rounded-2xl border border-border bg-card p-5">
+      <div>
+        <h3 className="flex items-center gap-2 font-semibold"><Mail className="h-4 w-4 text-primary" /> {t("Mail de entrenamiento")}</h3>
+        <p className="text-xs text-muted-foreground">{t("Contale al nuevo ingresante los datos del entrenamiento. Se envía a {email} desde tu casilla conectada.", { email: app.email })}</p>
+      </div>
+      <div><Label htmlFor="training-subject">{t("Asunto")}</Label><Input id="training-subject" maxLength={200} value={subject} onChange={e => setSubject(e.target.value)} /></div>
+      <div><Label htmlFor="training-body">{t("Mensaje")}</Label><Textarea id="training-body" rows={8} maxLength={8000} value={body} onChange={e => setBody(e.target.value)} placeholder={t("Día, horario, lugar, qué tiene que llevar…")} /></div>
+      <div>
+        <Label htmlFor="training-pdf">{t("PDF adjunto (opcional, hasta 20 MB)")}</Label>
+        <Input id="training-pdf" ref={fileRef} type="file" accept="application/pdf,.pdf" onChange={e => pickFile(e.target.files?.[0] ?? null)} />
+        <p className="mt-1 text-xs text-muted-foreground">{file
+          ? t("{name} · {mb} MB. El mail incluye un botón para descargarlo.", { name: file.name, mb: (file.size / 1024 / 1024).toFixed(1) })
+          : t("El ingresante lo descarga con un botón dentro del mail.")}</p>
+      </div>
+      <Button onClick={onSend} disabled={sending}>
+        {sending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}{t("Enviar mail")}
+      </Button>
     </div>
   );
 }

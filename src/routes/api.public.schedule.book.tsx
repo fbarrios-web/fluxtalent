@@ -25,6 +25,7 @@ export const Route = createFileRoute("/api/public/schedule/book")({
           booking_id: string; application_id: string; vacancy_id: string; org_id: string;
           stage: string; recruiter_id: string; start_at: string; end_at: string;
           location: string | null; location_url: string | null; capacity: number;
+          in_person?: boolean | null; slot_meet_link?: string | null;
         };
 
         // 2) Load context
@@ -71,12 +72,17 @@ export const Route = createFileRoute("/api/public/schedule/book")({
 
         try {
           const access_token = await providerAccessToken(recruiter as any, provider);
-          const inPerson = (org as any).custom_features?.in_person_interviews === true || !!r.location || !!r.location_url;
+          const inPerson = typeof r.in_person === "boolean"
+            ? r.in_person
+            : (org as any).custom_features?.in_person_interviews === true || !!r.location || !!r.location_url;
           const locationLabel = r.location ?? null;
+          // Entrevista virtual grupal: todos los inscriptos comparten la misma videollamada.
+          const sharedLink = !inPerson && r.capacity > 1 ? (r.slot_meet_link ?? null) : null;
           const candidateInstructions = typeof stageCfg?.instructions === "string" ? stageCfg.instructions.trim() : "";
           const descriptionText = `${inPerson ? "Entrevista presencial" : "Entrevista"} para ${vac.title}\nPostulante: ${candidateName} (${app.email})`
             + (locationLabel ? `\nLugar: ${locationLabel}` : "")
             + (r.location_url ? `\nUbicación: ${r.location_url}` : "")
+            + (sharedLink ? `\nVideollamada: ${sharedLink}` : "")
             + (candidateInstructions ? `\n\nIMPORTANTE\n${candidateInstructions}` : "");
           const descriptionHtml = `<p>${descriptionText
             .replace(/&/g, "&amp;")
@@ -93,13 +99,18 @@ export const Route = createFileRoute("/api/public/schedule/book")({
             endISO: r.end_at,
             timezone: tz,
             attendees: Array.from(attendeesMap.values()),
-            location: [locationLabel, r.location_url].filter(Boolean).join(" — ") || null,
-            inPerson,
+            location: sharedLink ?? ([locationLabel, r.location_url].filter(Boolean).join(" — ") || null),
+            inPerson: inPerson || !!sharedLink,
           });
+          const onlineLink = inPerson ? null : (sharedLink ?? event.meetingLink ?? event.webLink ?? null);
+          if (!inPerson && r.capacity > 1 && !sharedLink && event.meetingLink) {
+            await supabaseAdmin.from("availability_slots").update({ meet_link: event.meetingLink })
+              .eq("id", parsed.data.slotId).is("meet_link", null);
+          }
 
           await supabaseAdmin.from("interview_bookings").update({
             google_event_id: event.eventId,
-            meet_link: inPerson ? (r.location_url ?? null) : (event.meetingLink ?? event.webLink),
+            meet_link: inPerson ? (r.location_url ?? null) : onlineLink,
             status: "scheduled",
           }).eq("id", r.booking_id);
 
@@ -112,7 +123,7 @@ export const Route = createFileRoute("/api/public/schedule/book")({
               booking_id: r.booking_id,
               provider,
               event_id: event.eventId,
-              meeting_link: inPerson ? null : (event.meetingLink ?? event.webLink),
+              meeting_link: onlineLink,
             },
           });
 
@@ -127,7 +138,7 @@ export const Route = createFileRoute("/api/public/schedule/book")({
             logoUrl: org.logo_url,
             signatureHtml: org.signature_html,
           };
-          const linkForEmail = inPerson ? "" : (event.meetingLink ?? event.webLink ?? "");
+          const linkForEmail = onlineLink ?? "";
           let emailWarning: string | null = null;
           try {
               await sendUserMail({
@@ -178,11 +189,11 @@ export const Route = createFileRoute("/api/public/schedule/book")({
                   ? "La API de correo no está habilitada en la cuenta del reclutador."
                   : `No se pudo enviar el mail de confirmación: ${msg}`;
             }
-          if (!inPerson && !event.meetingLink && !emailWarning) {
+          if (!inPerson && !sharedLink && !event.meetingLink && !emailWarning) {
             emailWarning = "La cuenta Microsoft conectada no permite crear reuniones de Teams (cuenta personal o sin licencia). Se envió el mail con el link del evento de Outlook.";
           }
 
-          return Response.json({ ok: true, meetLink: inPerson ? null : (event.meetingLink ?? event.webLink), emailWarning });
+          return Response.json({ ok: true, meetLink: onlineLink, emailWarning });
 
         } catch (e: any) {
           // Roll back
