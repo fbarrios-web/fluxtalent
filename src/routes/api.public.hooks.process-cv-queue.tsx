@@ -65,6 +65,15 @@ export const Route = createFileRoute("/api/public/hooks/process-cv-queue")({
           rejectionsSent = await sendDueRejectionEmails(supabaseAdmin);
         } catch (e) { console.error("[process-cv-queue] due rejections", e); }
 
+        // Renovaciones de Mercado Pago: no dependemos solo del aviso del proveedor.
+        try {
+          const { isMercadoPagoConfigured } = await import("@/lib/mercadopago.server");
+          if (isMercadoPagoConfigured()) {
+            const { reconcileDueMercadoPagoRenewals } = await import("@/lib/billing-renew.server");
+            await reconcileDueMercadoPagoRenewals(supabaseAdmin);
+          }
+        } catch (e) { console.error("[process-cv-queue] mp renewals", e); }
+
         const ids: string[] = (claimed ?? []).map((r: any) => r.application_id as string);
         if (ids.length === 0) {
           return Response.json({ ok: true, processed: 0, failed: 0, ids: [], rejectionsSent });

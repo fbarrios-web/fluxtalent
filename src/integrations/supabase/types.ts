@@ -983,6 +983,7 @@ export type Database = {
           last_payment_at: string | null
           logo_url: string | null
           mp_preapproval_id: string | null
+          mp_renewal_checked_at: string | null
           name: string
           paddle_customer_id: string | null
           paddle_subscription_id: string | null
@@ -1020,6 +1021,7 @@ export type Database = {
           last_payment_at?: string | null
           logo_url?: string | null
           mp_preapproval_id?: string | null
+          mp_renewal_checked_at?: string | null
           name: string
           paddle_customer_id?: string | null
           paddle_subscription_id?: string | null
@@ -1056,6 +1058,7 @@ export type Database = {
           last_payment_at?: string | null
           logo_url?: string | null
           mp_preapproval_id?: string | null
+          mp_renewal_checked_at?: string | null
           name?: string
           paddle_customer_id?: string | null
           paddle_subscription_id?: string | null
@@ -1761,6 +1764,12 @@ export type Database = {
         Returns: Json
       }
       can_access_vacancy: { Args: { _vacancy_id: string }; Returns: boolean }
+      claim_mp_renewal_checks: {
+        Args: { _limit?: number }
+        Returns: {
+          org_id: string
+        }[]
+      }
       claim_pending_ai_analyses: {
         Args: { _limit?: number; _stale_seconds?: number }
         Returns: {

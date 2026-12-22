@@ -219,3 +219,33 @@ export async function syncOrgMercadoPagoPayments(
 
   return { appliedCount, periodEnd: latestPeriodEnd };
 }
+
+/**
+ * Red de seguridad independiente del webhook: revisa en Mercado Pago las
+ * organizaciones cuyo período está por vencer o venció hace poco y aplica los
+ * cobros aprobados. Lo llama el worker periódico; cada organización se revisa
+ * como máximo cada 20 minutos (reclamo atómico en la base).
+ */
+export async function reconcileDueMercadoPagoRenewals(
+  supabaseAdmin: Sb,
+  opts: { limit?: number; mpRequest?: (path: string) => Promise<any> } = {},
+): Promise<{ checked: number; applied: number }> {
+  const { data, error } = await supabaseAdmin.rpc("claim_mp_renewal_checks", { _limit: opts.limit ?? 2 });
+  if (error) throw error;
+  let applied = 0;
+  const rows: Array<{ org_id: string }> = data ?? [];
+  for (const row of rows) {
+    try {
+      const res = await syncOrgMercadoPagoPayments(
+        supabaseAdmin,
+        row.org_id,
+        opts.mpRequest ? { mpRequest: opts.mpRequest } : {},
+      );
+      applied += res.appliedCount;
+      if (res.appliedCount > 0) console.log("[reconcileDueMercadoPagoRenewals] renewal applied", row.org_id);
+    } catch (e) {
+      console.error("[reconcileDueMercadoPagoRenewals]", row.org_id, e);
+    }
+  }
+  return { checked: rows.length, applied };
+}

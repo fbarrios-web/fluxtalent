@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { applyApprovedPayment, syncOrgMercadoPagoPayments } from "./billing-renew.server";
+import { applyApprovedPayment, reconcileDueMercadoPagoRenewals, syncOrgMercadoPagoPayments } from "./billing-renew.server";
 import { isAlphanumericId, isNumericId, resolvePublicOrigin } from "./mercadopago.server";
 import { getCurrentCycle, getOrgPlan, getCvsThisCycle, getNewVacanciesThisCycle } from "./plan-limits";
 import { canWriteOrg } from "./entitlement";
@@ -98,5 +98,34 @@ describe("paid renewal quotas", () => {
     assert.equal(applied.length, 1);
     assert.equal(applied[0]?._payment_id, "190938823906");
     assert.equal(applied[0]?._preapproval_id, "33b02a9929b447d0af332bf92180d3bb");
+  });
+  it("due renewals are reconciled without a provider notification, and old payments do not count as renewals", async () => {
+    const calls: string[] = [];
+    const sb = {
+      from: () => ({
+        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: "bridge-id", mp_preapproval_id: "pro-sub", current_period_end: "2026-12-21T18:29:29Z" } }) }) }),
+      }),
+      rpc: async (name: string, input: Record<string, unknown>) => {
+        calls.push(name);
+        if (name === "claim_mp_renewal_checks") return { data: [{ org_id: "bridge-id" }], error: null };
+        // The database reports a payment older than the last applied one as historical.
+        const historical = input._payment_id === "176942547682";
+        return { data: { periodEnd: "2027-01-21T18:29:29Z", previousStatus: "active", duplicate: historical, historical }, error: null };
+      },
+    };
+    const mpRequest = async (path: string) => {
+      if (path.startsWith("preapproval/search")) return { results: [] };
+      if (path === "preapproval/pro-sub") return { id: "pro-sub", next_payment_date: "2027-01-21T18:29:29Z", auto_recurring: { transaction_amount: 48000 } };
+      if (path.startsWith("authorized_payments/search")) {
+        return { results: [
+          { id: 2, transaction_amount: 48000, date_created: "2026-12-21T19:16:35Z", payment: { id: 195541452241, status: "approved" } },
+          { id: 1, transaction_amount: 24000, date_created: "2026-09-02T22:05:46Z", payment: { id: 176942547682, status: "approved" } },
+        ] };
+      }
+      return { results: [] };
+    };
+    const result = await reconcileDueMercadoPagoRenewals(sb, { mpRequest });
+    assert.deepEqual(result, { checked: 1, applied: 1 });
+    assert.equal(calls[0], "claim_mp_renewal_checks");
   });
 });
