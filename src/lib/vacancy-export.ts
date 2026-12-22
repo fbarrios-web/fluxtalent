@@ -3,6 +3,7 @@ export type ExportApplication = {
   first_name?: unknown; last_name?: unknown; email?: unknown; phone?: unknown;
   cv_url?: unknown; stage?: unknown; match_score?: unknown; linkedin?: unknown;
   created_at?: unknown; source?: unknown; sensitive_answers?: unknown; screening_answers?: unknown;
+  category?: unknown; branch_id?: unknown;
 };
 
 export async function readAllExportApplications<T>(loadPage: (offset: number, size: number) => Promise<T[]>): Promise<T[]> {
@@ -49,14 +50,16 @@ export function freddoExportDetails(app: ExportApplication): string[] {
   return [identity, /^\d{4}-\d{2}-\d{2}$/.test(birth) ? birth.split("-").reverse().join("/") : birth, zone, locality];
 }
 
-export function vacancyExportRows(applications: ExportApplication[], questions: string[], isFreddo: boolean): unknown[][] {
+export const FREDDO_EXPORT_HEADERS = ["CUIL", "Fecha de nacimiento", "Zona", "Localidad", "Categoría", "Sucursal asignada"] as const;
+
+export function vacancyExportRows(applications: ExportApplication[], questions: string[], isFreddo: boolean, branchNames: Record<string, string> = {}): unknown[][] {
   return applications.map(app => {
     const answers = record(app.screening_answers);
     return [
       `${format(app.first_name)} ${format(app.last_name)}`.trim(),
       app.email ?? "", app.phone ?? "", app.cv_url ?? "", app.stage ?? "",
       app.match_score != null ? `${format(app.match_score)}%` : "",
-      ...(isFreddo ? freddoExportDetails(app) : [app.linkedin ?? "", app.created_at ? new Date(String(app.created_at)).toLocaleString("es-AR") : "", app.source ?? ""]),
+      ...(isFreddo ? [...freddoExportDetails(app), format(app.category), typeof app.branch_id === "string" ? branchNames[app.branch_id] ?? "" : ""] : [app.linkedin ?? "", app.created_at ? new Date(String(app.created_at)).toLocaleString("es-AR") : "", app.source ?? ""]),
       ...questions.map(question => format(answers[question])),
     ];
   });

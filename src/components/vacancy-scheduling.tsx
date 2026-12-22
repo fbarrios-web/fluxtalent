@@ -566,8 +566,19 @@ function ModeCard({ vacancyId, stage, setup, onSaved }: { vacancyId: string; sta
           </div>
         )}
       </div>
-      {setup.multiBranch && (
-        <p className="text-xs text-muted-foreground">{t("Con multisucursal, cada postulante tiene que tener una sucursal asignada en su ficha antes de recibir la invitación, y solo ve los horarios de su sucursal.")}</p>
+      {setup.mode === "virtual" && (
+        <p className="text-xs text-muted-foreground">{t("Multisucursal solo aplica a las entrevistas presenciales: en las virtuales no se usa la sucursal del postulante.")}</p>
+      )}
+      {setup.mode === "in_person" && (
+        <div className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
+          <p className="mb-1 font-semibold text-foreground">{t("¿Cómo funciona Multisucursal?")}</p>
+          <ul className="list-disc space-y-1 pl-4">
+            <li><span className="font-medium text-foreground">{t("No")}:</span> {t("la entrevista se hace en un único lugar y todos los postulantes invitados ven los mismos días y horarios.")}</li>
+            <li><span className="font-medium text-foreground">{t("Sí")}:</span> {t("cargás los días y horarios por sucursal. Cada postulante solo ve y reserva los horarios de la sucursal asignada en su ficha.")}</li>
+            <li>{t("Con Multisucursal en Sí, antes de invitar hay que elegir la sucursal en la ficha del postulante. Si no la tiene, la invitación no se envía y aparece el aviso “Falta seleccionar sucursal”.")}</li>
+            <li>{t("Dos sucursales pueden tener entrevistas el mismo día y a la misma hora.")}</li>
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -606,7 +617,7 @@ function BranchManager({ orgId, branches, onChanged }: { orgId: string; branches
     <div className="rounded-xl border bg-card p-5 space-y-3">
       <div>
         <h3 className="font-semibold">{t("Sucursales ({n})", { n: branches.length })}</h3>
-        <p className="text-xs text-muted-foreground">{t("La lista es de toda la cuenta: se usa en todas las vacantes y en la ficha de cada postulante.")}</p>
+        <p className="text-xs text-muted-foreground">{t("La lista es de toda la cuenta: se usa en todas las vacantes y en la ficha de cada postulante.")} {t("Elegí la sucursal al cargar cada horario; la sucursal de cada postulante se asigna desde su ficha, en “Sucursal asignada”.")}</p>
       </div>
       {branches.length > 0 && (
         <div className="divide-y rounded-lg border">

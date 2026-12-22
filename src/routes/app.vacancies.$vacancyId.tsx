@@ -27,7 +27,7 @@ import { applicationAge, birthDateFieldId } from "@/lib/age";
 import { isFreddoOrg, CANDIDATE_CATEGORIES, STANDBY_LABEL, MISSING_BRANCH_MESSAGE } from "@/lib/freddo-rules";
 import { freddoExportDetails } from "@/lib/vacancy-export";
 import { Checkbox } from "@/components/ui/checkbox";
-import { readAllExportApplications, exportQuestionLabels, vacancyExportRows } from "@/lib/vacancy-export";
+import { readAllExportApplications, exportQuestionLabels, vacancyExportRows, FREDDO_EXPORT_HEADERS } from "@/lib/vacancy-export";
 
 const STAGES = [
   { id: "received",    label: "Recibidos",     color: "bg-slate-200 text-slate-700 dark:bg-slate-500/20 dark:text-slate-200" },
@@ -224,12 +224,13 @@ function VacancyDetail() {
             onClick={async () => {
               setExporting(true);
               try {
-                const [{ data: org, error: orgError }, { data: sq, error: questionsError }, allApps] = await Promise.all([
+                const [{ data: org, error: orgError }, { data: sq, error: questionsError }, { data: exportBranches, error: branchesError }, allApps] = await Promise.all([
                   supabase.from("organizations").select("name, custom_features").eq("id", v.org_id).single(),
                   supabase.from("screening_questions").select("question, position").eq("vacancy_id", v.id).order("position"),
+                  supabase.from("org_branches").select("id, name").eq("org_id", v.org_id).order("name"),
                   readAllExportApplications(async (offset, size) => {
                     const { data, error } = await supabase.from("applications")
-                      .select("id, first_name, last_name, email, phone, cv_url, stage, match_score, screening_answers, sensitive_answers, linkedin, created_at, source")
+                      .select("id, first_name, last_name, email, phone, cv_url, stage, match_score, screening_answers, sensitive_answers, linkedin, created_at, source, category, branch_id")
                       .eq("vacancy_id", v.id).order("id").range(offset, offset + size - 1);
                     if (error) throw error;
                     return data ?? [];
@@ -237,12 +238,13 @@ function VacancyDetail() {
                 ]);
                 if (orgError) throw orgError;
                 if (questionsError) throw questionsError;
+                if (branchesError) throw branchesError;
                 const isFreddo = isFreddoOrg(org);
                 const qs = exportQuestionLabels(allApps, (sq ?? []).map(q => q.question));
                 downloadCSV(
                   `postulantes-${v.public_slug ?? v.id}`,
-                  [t("Postulante"), t("Email"), t("Teléfono"), t("CV"), t("Estado"), t("Match %"), ...(!isFreddo ? [t("LinkedIn"), t("Fecha de postulación"), t("Origen")] : []), ...(isFreddo ? [t("CUIL"), t("Fecha de nacimiento"), t("Zona"), t("Localidad")] : []), ...qs],
-                  vacancyExportRows(allApps, qs, isFreddo),
+                  [t("Postulante"), t("Email"), t("Teléfono"), t("CV"), t("Estado"), t("Match %"), ...(!isFreddo ? [t("LinkedIn"), t("Fecha de postulación"), t("Origen")] : []), ...(isFreddo ? FREDDO_EXPORT_HEADERS.map(h => t(h)) : []), ...qs],
+                  vacancyExportRows(allApps, qs, isFreddo, Object.fromEntries((exportBranches ?? []).map(b => [b.id, b.name]))),
                 );
               } catch {
                 toast.error(t("No pudimos exportar los postulantes. Intentá nuevamente."));

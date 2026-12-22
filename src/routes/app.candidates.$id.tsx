@@ -511,6 +511,7 @@ function CandidateDetail() {
                     {(branches ?? []).map(b => <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
+                <p className="mt-1 text-xs text-muted-foreground">{t("Es la sucursal donde el postulante hace la entrevista presencial. En las entrevistas con Multisucursal solo ve y reserva los horarios de esta sucursal; sin sucursal asignada no se le envía la invitación. También sale en el Excel de la vacante.")}</p>
                 {!branches?.length && <p className="mt-1 text-xs text-muted-foreground">{t("Las sucursales se cargan en la Agenda de la vacante, activando Multisucursal.")}</p>}
               </div>
               {branchMissing && (
