@@ -64,7 +64,7 @@ export type RejectionDispatch = { status: "sent" | "scheduled" | "disabled" | "f
 /**
  * Punto único para el mail de "No avanza".
  * - Vacante con la casilla "No enviar mail de No avanza" tildada → no se envía.
- * - Freddo → se programa 72 hs después, dentro de lunes a viernes 10-17 hs.
+ * - Freddo → 72 hs después, días hábiles 10-17, sin feriados nacionales.
  * - Resto de las cuentas → se envía en el momento.
  * Nunca lanza error.
  */
@@ -83,9 +83,18 @@ export async function dispatchRejectionEmail(
       supabaseAdmin.from("organizations").select("name, custom_features").eq("id", app.org_id).maybeSingle(),
     ]);
     if ((vac as any)?.rejection_email_disabled) return { status: "disabled" };
-    const { isFreddoOrg, rejectionDueAt } = await import("@/lib/freddo-rules");
+    const { isFreddoOrg, rejectionDueAt, REJECTION_DELAY_HOURS } = await import("@/lib/freddo-rules");
     if (isFreddoOrg(org as any)) {
-      const due = rejectionDueAt(new Date()).toISOString();
+      const now = new Date();
+      const base = new Date(now.getTime() + REJECTION_DELAY_HOURS * 3600_000 - 3 * 3600_000);
+      const year = base.getUTCFullYear();
+      const { loadArgentinaHolidays } = await import("./argentina-holidays.server");
+      const holidays = new Set(await loadArgentinaHolidays(year, true));
+      // Only load the next calendar when the due date can cross New Year.
+      if (base.getUTCMonth() === 11 && base.getUTCDate() >= 25) {
+        for (const date of await loadArgentinaHolidays(year + 1, true)) holidays.add(date);
+      }
+      const due = rejectionDueAt(now, holidays).toISOString();
       await supabaseAdmin.from("applications")
         .update({ rejection_email_due_at: due, rejection_email_sender_id: senderUserId })
         .eq("id", app.id);
@@ -109,7 +118,13 @@ export async function dispatchRejectionEmail(
 /** Envía los mails de "No avanza" programados que ya vencieron (solo en horario hábil). */
 export async function sendDueRejectionEmails(supabaseAdmin: any, limit = 10): Promise<number> {
   const { isInRejectionWindow } = await import("@/lib/freddo-rules");
-  if (!isInRejectionWindow(new Date())) return 0;
+  const now = new Date();
+  // Cheap weekday/hour check before requesting the official annual calendar.
+  if (!isInRejectionWindow(now)) return 0;
+  const { loadArgentinaHolidays } = await import("./argentina-holidays.server");
+  const holidays = await loadArgentinaHolidays(new Date(now.getTime() - 3 * 3600_000).getUTCFullYear());
+  // Also protects emails scheduled before the holiday rule was added.
+  if (!isInRejectionWindow(now, holidays)) return 0;
   const nowIso = new Date().toISOString();
   const { data: due } = await supabaseAdmin
     .from("applications")
@@ -120,6 +135,7 @@ export async function sendDueRejectionEmails(supabaseAdmin: any, limit = 10): Pr
     .limit(limit);
   let sent = 0;
   for (const row of due ?? []) {
+    if (!isInRejectionWindow(new Date(), holidays)) break;
     // Reclamar atómicamente: solo una corrida envía cada mail.
     const { data: claimed } = await supabaseAdmin.from("applications")
       .update({ rejection_email_due_at: null })

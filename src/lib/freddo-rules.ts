@@ -1,5 +1,6 @@
 // Reglas exclusivas de Freddo: mail de "No avanza" diferido y CUIL.
 // Horario de Buenos Aires = UTC-3 fijo (Argentina no usa horario de verano).
+import { argentinaNationalHolidays } from "./argentina-holidays";
 const BA_OFFSET_MS = 3 * 60 * 60 * 1000;
 export const REJECTION_DELAY_HOURS = 72;
 export const WINDOW_START_HOUR = 10;
@@ -8,22 +9,24 @@ export const WINDOW_END_HOUR = 17;
 function toBa(d: Date) { return new Date(d.getTime() - BA_OFFSET_MS); }
 function fromBa(d: Date) { return new Date(d.getTime() + BA_OFFSET_MS); }
 
-/** Lunes a viernes de 10 a 17 hs (hora de Buenos Aires). */
-export function isInRejectionWindow(now: Date): boolean {
+/** Días hábiles de 10 a 17 hs, sin feriados nacionales (Buenos Aires). */
+export function isInRejectionWindow(now: Date, holidays?: ReadonlySet<string>): boolean {
   const b = toBa(now);
   const day = b.getUTCDay();
   const h = b.getUTCHours();
-  return day >= 1 && day <= 5 && h >= WINDOW_START_HOUR && h < WINDOW_END_HOUR;
+  const excluded = holidays ?? argentinaNationalHolidays(b.getUTCFullYear());
+  return day >= 1 && day <= 5 && h >= WINDOW_START_HOUR && h < WINDOW_END_HOUR
+    && !excluded.has(b.toISOString().slice(0, 10));
 }
 
 /** 72 hs después de pasar a "No avanza", movido al próximo horario hábil si cae fuera. */
-export function rejectionDueAt(movedAt: Date): Date {
+export function rejectionDueAt(movedAt: Date, holidays?: ReadonlySet<string>): Date {
   const base = new Date(movedAt.getTime() + REJECTION_DELAY_HOURS * 3600_000);
-  if (isInRejectionWindow(base)) return base;
+  if (isInRejectionWindow(base, holidays)) return base;
   const b = toBa(base);
   const next = new Date(Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), b.getUTCDate(), WINDOW_START_HOUR));
   if (b.getUTCHours() >= WINDOW_START_HOUR) next.setUTCDate(next.getUTCDate() + 1);
-  while (next.getUTCDay() === 0 || next.getUTCDay() === 6) next.setUTCDate(next.getUTCDate() + 1);
+  while (!isInRejectionWindow(fromBa(next), holidays)) next.setUTCDate(next.getUTCDate() + 1);
   return fromBa(next);
 }
 
