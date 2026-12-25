@@ -39,6 +39,7 @@ import { Route as ApiPublicTrackRouteImport } from './routes/api.public.track'
 import { Route as AppAdminIndexRouteImport } from './routes/app.admin.index'
 import { Route as AppAdminClientsRouteImport } from './routes/app.admin.clients'
 import { Route as AppAdminDemosRouteImport } from './routes/app.admin.demos'
+import { Route as AppAdminJobBoardRouteImport } from './routes/app.admin.job-board'
 import { Route as AppAdminOrgsRouteImport } from './routes/app.admin.orgs'
 import { Route as AppAdminPaymentsRouteImport } from './routes/app.admin.payments'
 import { Route as AppAdminPricingRouteImport } from './routes/app.admin.pricing'
@@ -214,6 +215,11 @@ const AppAdminDemosRoute = AppAdminDemosRouteImport.update({
   path: '/demos',
   getParentRoute: () => AppAdminRoute,
 } as any)
+const AppAdminJobBoardRoute = AppAdminJobBoardRouteImport.update({
+  id: '/job-board',
+  path: '/job-board',
+  getParentRoute: () => AppAdminRoute,
+} as any)
 const AppAdminOrgsRoute = AppAdminOrgsRouteImport.update({
   id: '/orgs',
   path: '/orgs',
@@ -369,6 +375,7 @@ export interface FileRoutesByFullPath {
   '/api/public/track': typeof ApiPublicTrackRoute
   '/app/admin/clients': typeof AppAdminClientsRoute
   '/app/admin/demos': typeof AppAdminDemosRoute
+  '/app/admin/job-board': typeof AppAdminJobBoardRoute
   '/app/admin/orgs': typeof AppAdminOrgsRoute
   '/app/admin/payments': typeof AppAdminPaymentsRoute
   '/app/admin/pricing': typeof AppAdminPricingRoute
@@ -423,6 +430,7 @@ export interface FileRoutesByTo {
   '/api/public/track': typeof ApiPublicTrackRoute
   '/app/admin/clients': typeof AppAdminClientsRoute
   '/app/admin/demos': typeof AppAdminDemosRoute
+  '/app/admin/job-board': typeof AppAdminJobBoardRoute
   '/app/admin/orgs': typeof AppAdminOrgsRoute
   '/app/admin/payments': typeof AppAdminPaymentsRoute
   '/app/admin/pricing': typeof AppAdminPricingRoute
@@ -480,6 +488,7 @@ export interface FileRoutesById {
   '/api/public/track': typeof ApiPublicTrackRoute
   '/app/admin/clients': typeof AppAdminClientsRoute
   '/app/admin/demos': typeof AppAdminDemosRoute
+  '/app/admin/job-board': typeof AppAdminJobBoardRoute
   '/app/admin/orgs': typeof AppAdminOrgsRoute
   '/app/admin/payments': typeof AppAdminPaymentsRoute
   '/app/admin/pricing': typeof AppAdminPricingRoute
@@ -538,6 +547,7 @@ export interface FileRouteTypes {
     | '/api/public/track'
     | '/app/admin/clients'
     | '/app/admin/demos'
+    | '/app/admin/job-board'
     | '/app/admin/orgs'
     | '/app/admin/payments'
     | '/app/admin/pricing'
@@ -592,6 +602,7 @@ export interface FileRouteTypes {
     | '/api/public/track'
     | '/app/admin/clients'
     | '/app/admin/demos'
+    | '/app/admin/job-board'
     | '/app/admin/orgs'
     | '/app/admin/payments'
     | '/app/admin/pricing'
@@ -648,6 +659,7 @@ export interface FileRouteTypes {
     | '/api/public/track'
     | '/app/admin/clients'
     | '/app/admin/demos'
+    | '/app/admin/job-board'
     | '/app/admin/orgs'
     | '/app/admin/payments'
     | '/app/admin/pricing'
@@ -921,6 +933,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAdminDemosRouteImport
       parentRoute: typeof AppAdminRoute
     }
+    '/app/admin/job-board': {
+      id: '/app/admin/job-board'
+      path: '/job-board'
+      fullPath: '/app/admin/job-board'
+      preLoaderRoute: typeof AppAdminJobBoardRouteImport
+      parentRoute: typeof AppAdminRoute
+    }
     '/app/admin/orgs': {
       id: '/app/admin/orgs'
       path: '/orgs'
@@ -1095,6 +1114,7 @@ declare module '@tanstack/react-router' {
 interface AppAdminRouteChildren {
   AppAdminClientsRoute: typeof AppAdminClientsRoute
   AppAdminDemosRoute: typeof AppAdminDemosRoute
+  AppAdminJobBoardRoute: typeof AppAdminJobBoardRoute
   AppAdminOrgsRoute: typeof AppAdminOrgsRoute
   AppAdminPaymentsRoute: typeof AppAdminPaymentsRoute
   AppAdminPricingRoute: typeof AppAdminPricingRoute
@@ -1108,6 +1128,7 @@ interface AppAdminRouteChildren {
 const AppAdminRouteChildren: AppAdminRouteChildren = {
   AppAdminClientsRoute: AppAdminClientsRoute,
   AppAdminDemosRoute: AppAdminDemosRoute,
+  AppAdminJobBoardRoute: AppAdminJobBoardRoute,
   AppAdminOrgsRoute: AppAdminOrgsRoute,
   AppAdminPaymentsRoute: AppAdminPaymentsRoute,
   AppAdminPricingRoute: AppAdminPricingRoute,

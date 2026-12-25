@@ -28,6 +28,7 @@ function AdminLayout() {
   ];
   const fn = useServerFn(adminAmI);
   const { data, isLoading } = useQuery({ queryKey: ["am-i-admin"], queryFn: () => fn() });
+  if (data?.canAccessJobBoard) tabs.push({ to: "/app/admin/job-board", label: "Bolsa de trabajo", icon: BriefcaseBusiness });
   const loc = useLocation();
 
   if (isLoading) return <div className="grid h-96 place-items-center"><Loader2 className="h-5 w-5 animate-spin" /></div>;

@@ -1,5 +1,6 @@
 
 - Vacancy-level access: users with org_member_access.all_vacancies=false only see vacancies/applications assigned in vacancy_assignees (enforced by RLS via can_access_vacancy); no row = full access. Why: Enterprise/Custom orgs (Freddo) assign users to specific vacancies.
+- The internal superadmin job board reads cross-organization active vacancies only after authenticated server-side user_roles verification; query one bounded, stably ordered page with exact totals. Why: internal discovery must not expose tenant data to ordinary users or load the full table.
 - In-person group interviews: `organizations.custom_features.in_person_interviews` switches agenda to group slots (`availability_slots.capacity/booked_count/location/location_url`); reserve_slot/release_slot keep counts atomic. Why: Freddo runs presential group interviews without video calls.
 - Scheduling instructions are stored per vacancy and stage and must appear as “IMPORTANTE” in calendar details, confirmation emails, and candidate confirmation screens. Why: candidates must read operational instructions before attending.
 - Age is derived from the org's date-type sensitive field whose label contains "nac" (src/lib/age.ts). Why: no dedicated birth-date column.
